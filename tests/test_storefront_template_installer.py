@@ -37,7 +37,8 @@ class StorefrontTemplateTest(unittest.TestCase):
         self.start = self.enterContext(patch.object(installer, "start"))
         self.args = SimpleNamespace(template_action="init", publisher_id="studio-fixture", public_key=self.key)
 
-    def fake_core(self, *args, data, capture):
+    def fake_core(self, *args, data, capture, template_diagnostics):
+        self.assertTrue(template_diagnostics)
         self.assertIn("--read-only", args)
         self.assertEqual(args[args.index("--network") + 1], "none")
         self.assertEqual(args[args.index("--pull") + 1], "never")
@@ -187,6 +188,12 @@ class StorefrontTemplateTest(unittest.TestCase):
             installer.manage_template(self.cfg, self.args)
         self.assertFalse(installer.template_root().exists())
         self.start.assert_not_called()
+
+    def test_docker_diagnostic_contains_only_a_fixed_code(self):
+        result = SimpleNamespace(returncode=125, stderr=b"invalid mount config: synthetic path and content")
+        with patch.object(installer.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(installer.Failure, "^TEMPLATE_COMMAND_MOUNT$"):
+                installer.docker("run", template_diagnostics=True)
 
 
 if __name__ == "__main__":

@@ -204,14 +204,29 @@ def release(cfg):
     return HOME / "releases" / cfg["BUILD_ID"]
 
 
-def docker(*args, env=None, data=None, out=None, capture=False, interactive=False):
+def docker(*args, env=None, data=None, out=None, capture=False, interactive=False, template_diagnostics=False):
     """Keep deployment logs local. Never forward a dump, config or password to stderr."""
     if interactive:
         return subprocess.run(["docker", *args], env=env, check=False).returncode
     result = subprocess.run(["docker", *args], env=env,
                             stdin=data if data is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE if capture else out or subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+                            stderr=subprocess.PIPE if template_diagnostics else subprocess.DEVNULL)
+    if result.returncode and template_diagnostics:
+        detail = result.stderr.lower()
+        reasons = {
+            b"no such image": "IMAGE",
+            b"invalid mount": "MOUNT",
+            b"oci runtime create failed": "CONTAINER_START",
+            b"permission denied": "ACCESS",
+            b"unsafe entitlement": "ACCESS",
+            b"must own the entitlement": "ACCESS",
+            b"rsa public key": "KEY",
+            b"no module named": "CORE_MODULE",
+        }
+        reason = next((name for pattern, name in reasons.items() if pattern in detail),
+                      "DOCKER" if result.returncode == 125 else "CORE")
+        raise Failure(f"TEMPLATE_COMMAND_{reason}")
     require(result.returncode == 0, "Docker operation failed. Check the last stage and service status locally.")
     if capture:
         return result.stdout.decode().strip()
@@ -366,12 +381,12 @@ def run_template_core(cfg, root, command, inputs=None, document=None):
                 stream.seek(0)
             reply = docker(*arguments, "--entrypoint", "python",
                            f"{cfg['PROJECT']}-core:{cfg['BUILD_ID']}", "-B", "-m", TEMPLATE_MODULE, command,
-                           data=stream, capture=True)
+                           data=stream, capture=True, template_diagnostics=True)
         status = json.loads(reply)["status"]
         require(status in ("initialized", "unchanged", "imported"), "Unexpected storefront command result.")
         return status
-    except (Failure, ValueError, TypeError, KeyError):
-        raise Failure("Storefront entitlement operation rejected. Check the signed document, trusted inputs and local image.") from None
+    except (ValueError, TypeError, KeyError):
+        raise Failure("TEMPLATE_COMMAND_RESPONSE") from None
 
 
 def template_existing(root):

@@ -47,6 +47,15 @@ DIAGNOSTICS = {
     b"seller order": "SELLER_ORDER",
     b"TimeoutError": "TIMEOUT",
 }
+TEMPLATE_FAILURES = {
+    b"LOCAL_COMMAND", b"CORE_RESPONSE", b"EXTENSION_COMPATIBILITY", b"STOREFRONT_SELECTABLE",
+    b"STOREFRONT_ERROR_CODE", b"PUBLICATION_DATA", b"PUBLICATION_VERSION", b"PUBLIC_APPEARANCE_RESPONSE",
+    b"PUBLIC_LAYOUT", b"PUBLIC_SETTINGS", b"DISPOSABLE_ENTITLEMENT_STATE", b"PERSISTENT_INSTALLATION_ID",
+    b"SHARED_INSTALLATION_ID", b"INSTALLATION_IDENTITY", b"RESTORE_RETAINS_INSTALLATION_ID",
+    b"ROLLBACK_RETAINS_INSTALLATION_ID", b"EXPECTED_REJECTION", b"STOREFRONT_TEMPLATE_CHECK_FAILED",
+    *(b"TEMPLATE_COMMAND_" + name for name in (b"IMAGE", b"MOUNT", b"CONTAINER_START", b"ACCESS", b"KEY",
+                                               b"CORE_MODULE", b"CORE", b"DOCKER", b"RESPONSE", b"START_SERVICES")),
+}
 
 
 def check(condition, code):
@@ -61,6 +70,9 @@ def run(code, *command):
     for line in proc.stderr.splitlines():
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
+        if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
+                         rb"RESUME_AFTER_RESTORE|VERIFY_ROLLBACK)", line) or line in TEMPLATE_FAILURES):
+            print(f"CHECK {line.decode('ascii')}", flush=True)
     if proc.returncode:
         for pattern, reason in DIAGNOSTICS.items():
             if pattern in proc.stderr or pattern in proc.stdout:

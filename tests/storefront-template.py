@@ -26,12 +26,26 @@ def require(condition, label):
         raise SystemExit(label)
 
 
+def stage(name):
+    print(f"TEMPLATE_STAGE_{name}", file=sys.stderr, flush=True)
+
+
 def local(*command, data=None, expected=0):
     result = subprocess.run(command, input=data or b"", capture_output=True, timeout=300)
     if expected:
         require(result.returncode == expected, "EXPECTED_REJECTION")
     else:
-        require(result.returncode == 0, "LOCAL_COMMAND")
+        if result.returncode:
+            for line in result.stderr.splitlines():
+                if line in {b"TEMPLATE_COMMAND_IMAGE", b"TEMPLATE_COMMAND_MOUNT", b"TEMPLATE_COMMAND_CONTAINER_START",
+                            b"TEMPLATE_COMMAND_ACCESS", b"TEMPLATE_COMMAND_KEY", b"TEMPLATE_COMMAND_CORE_MODULE",
+                            b"TEMPLATE_COMMAND_CORE", b"TEMPLATE_COMMAND_DOCKER", b"TEMPLATE_COMMAND_RESPONSE",
+                            b"CORE_RESPONSE", b"EXTENSION_COMPATIBILITY", b"STOREFRONT_SELECTABLE",
+                            b"STOREFRONT_ERROR_CODE", b"PUBLICATION_DATA", b"PUBLICATION_VERSION"}:
+                    raise SystemExit(line.decode())
+            if b"Starting services and verifying HTTPS." in result.stderr.splitlines():
+                raise SystemExit("TEMPLATE_COMMAND_START_SERVICES")
+            raise SystemExit("LOCAL_COMMAND")
     return result.stdout
 
 
@@ -119,6 +133,7 @@ def ledger_digest():
 
 
 def exercise(backup):
+    stage("BASELINE")
     require(not PROOF.exists() and not ROOT.exists(), "DISPOSABLE_ENTITLEMENT_STATE")
     api_version = json.loads(Path("versions.json").read_bytes())["api"]
     card = core("card", False, api=api_version)
@@ -130,8 +145,10 @@ def exercise(backup):
         folder = Path(folder)
         private_key = folder / "test-rsa.key"
         public_key = folder / "test-rsa.pem"
+        stage("SYNTHETIC_KEY")
         local("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", private_key)
         local("openssl", "pkey", "-in", private_key, "-pubout", "-out", public_key)
+        stage("INITIALIZE")
         trust = json.loads(local(*COMMAND, "init", "--publisher-id", "studio-ci", "--public-key", public_key))
         require(trust["publisher_id"] == "studio-ci" and trust["installation_id"] == identity["installation_id"],
                 "SHARED_INSTALLATION_ID")
@@ -145,13 +162,16 @@ def exercise(backup):
             "valid_until": now + 2400, "expires_at": now + 7200,
         }
         claim = signed(private_key, claims)
+        stage("FIRST_IMPORT")
         local(*COMMAND, "import", data=signed(private_key, {**claims, "installation_id": str(uuid.uuid4())}), expected=1)
         local(*COMMAND, "import", data=signed(private_key, {**claims, "valid_until": now - 1}), expected=1)
         require(json.loads(local(*COMMAND, "import", data=claim))["status"] == "imported", "INITIAL_ENTITLEMENT")
         require(json.loads(local(*COMMAND, "import", data=claim))["status"] == "unchanged", "IDENTICAL_REPEAT")
+        stage("PUBLISH")
         core("publish", True)
         public("editorial", published=True)
 
+        stage("RENEW")
         updated = {**card, "version": "1.0.1", "preset": {**card["preset"], "accent": "#392DA0"}}
         card_path = folder / "card.json"
         card_path.write_bytes(canonical(updated))
@@ -166,7 +186,10 @@ def exercise(backup):
                 "REPLACE_WITH_SIGNED_CARD")
         publication = core("publish", True, published=True)
         public("editorial", published=True)
+        if backup:
+            stage("BACKUP")
         copy = local("./install.sh", "backup").decode().strip() if backup else None
+        stage("REVOKE")
         revocation = signed(private_key, {**renewal, "status": "revoked", "sequence": 3, "issued_at": now})
         require(json.loads(local(*COMMAND, "import", data=revocation))["status"] == "imported", "REVOCATION")
         require(json.loads(local(*COMMAND, "import", data=revocation))["status"] == "unchanged", "REVOCATION_REPEAT")
@@ -180,6 +203,7 @@ def exercise(backup):
 
 
 def verify_restored():
+    stage("RESUME_AFTER_RESTORE")
     saved = json.loads(PROOF.read_bytes())
     require(json.loads(local("./install.sh", "identity")) == saved["identity"], "RESTORE_RETAINS_INSTALLATION_ID")
     require(json.loads(local(*COMMAND, "identity"))["enabled"] is False, "RESTORE_SUSPENDED")
@@ -192,6 +216,7 @@ def verify_restored():
 
 
 def verify_rollback():
+    stage("VERIFY_ROLLBACK")
     saved = json.loads(PROOF.read_bytes())
     require(json.loads(local("./install.sh", "identity")) == saved["identity"], "ROLLBACK_RETAINS_INSTALLATION_ID")
     require(ledger_digest() == saved["ledger"], "ROLLBACK_RETAINS_OPERATOR_LEDGER")
