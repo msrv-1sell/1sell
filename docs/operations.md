@@ -4,6 +4,12 @@ English · [Русский](operations.ru.md) · [1sell](../README.md)
 
 Run maintenance commands from the installation directory. `./install.sh compose ps` shows service state using that installation's Compose project.
 
+## Installation identity
+
+Run `./install.sh identity` to get the installation's UUIDv4 as a JSON object with `installation_id`. Use that value when a supported connector or storefront publisher asks which self-hosted installation to bind. The command can run before setup and needs neither Docker nor a storefront template.
+
+The UUID lives in the owner-only file `.local/installation-identity.json`. Keep it with the current operator state of this installation. Updates and data recovery on the same host preserve it. A backup of the store leaves the identity behind, so a separate installation restored on another server gets its own UUID. Report only the printed UUID to an issuer.
+
 ## Protect the installation
 
 - Limit access to the host, Docker and the seller dashboard. Restrict access to `.local/state.json`, `.local/owner.json` and `.local/tls/server.key`. Keep the `.local` directory outside version control and public web paths.
@@ -59,6 +65,8 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 3. Run `./install.sh update` in a maintenance window. The installer prepares the new build, saves a pre-update backup and migrates a copy into new volumes. If activation fails, it restarts the previous instance when its volumes are available. Confirm that the storefront, owner sign-in, product media and a test order work before resuming normal traffic.
 
 After an update, the old volumes, images and backups remain available. Once the new version is accepted, verify an independent backup and identify the exact unused resources before manual cleanup. Keep the current volumes, the previous build needed for rollback and the recovery copies. Avoid blanket Docker pruning.
+
+If you enabled a signed storefront template, keep its separate operator ledger current. See [Offline storefront templates](storefront-templates.md) before restoring or rolling back.
 
 ## Roll back
 

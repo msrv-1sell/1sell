@@ -10,11 +10,16 @@ Run your own online store on Linux. 1sell includes a storefront for buyers, a da
 
 On Linux, install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) 2.24 or newer. Source verification works without Docker. Building the applications requires access to GitHub, Docker Hub, npm, PyPI and system package repositories.
 
-For an external installation, read [Domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before the first run. For a local test, use these commands.
+For an external installation, read [Domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before the first run. To get the tested preview from Git, use these commands.
 
 ```sh
 git clone --branch v0.1.44-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git
 cd 1sell
+```
+
+If you already extracted an installer archive, stay in the extracted directory. You can install directly from it without cloning again or switching tags. The `release` field in that directory’s [`versions.json`](versions.json) identifies your copy.
+
+```sh
 ./install.sh verify-sources
 ./install.sh
 ```

@@ -10,11 +10,16 @@
 
 Установите на Linux Bash, Python 3.11 или новее, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) и [плагин Docker Compose](https://docs.docker.com/compose/install/linux/) версии 2.24 или новее. Проверка исходников работает без Docker. Для сборки приложений нужен доступ к GitHub, Docker Hub, npm, PyPI и репозиториям системных пакетов.
 
-Для внешней установки прочитайте [Настройка домена и HTTPS](docs/install.ru.md#настройте-свой-домен-и-https) до первого запуска. Для локальной проверки выполните команды ниже.
+Для внешней установки прочитайте [Настройка домена и HTTPS](docs/install.ru.md#настройте-свой-домен-и-https) до первого запуска. Чтобы получить проверенную предварительную версию из Git, выполните команды ниже.
 
 ```sh
 git clone --branch v0.1.44-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git
 cd 1sell
+```
+
+Если вы уже распаковали архив установщика, запускайте установку из распакованного каталога. Повторно клонировать репозиторий или переключаться на другой тег не требуется. Версию этой копии показывает поле `release` в её [`versions.json`](versions.json).
+
+```sh
 ./install.sh verify-sources
 ./install.sh
 ```

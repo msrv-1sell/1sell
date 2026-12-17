@@ -3,9 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       previous_commit:
-        description: Full SHA of an earlier main commit with installation smoke tests
+        description: Full SHA of the previous main candidate (defaults to v0.1.44-rc.2)
         required: true
         type: string
+        default: d53a6d01e09b4af628a72fb23925215baffa468c
 
 permissions:
   contents: read
@@ -39,7 +40,7 @@ jobs:
           git merge-base --is-ancestor "$PREVIOUS" HEAD
           git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
           git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
-      - name: Place one order by API, upgrade and roll back using that order
+      - name: Preserve an order across update, storefront entitlement revocation and rollback
         shell: bash
         run: |
           cd "$RUNNER_TEMP/onesell"

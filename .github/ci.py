@@ -9,6 +9,7 @@ import sys
 
 INSTALL = "./install.sh"
 SMOKE = (sys.executable, "-IB", "tests/smoke.py")
+TEMPLATE = (sys.executable, "-IB", "tests/storefront-template.py")
 MEDIA = (INSTALL, "compose", "exec", "-T", "core", "python", "-IB", "-c")
 MARKER = "b'1sell media recovery check'"
 PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "")
@@ -102,9 +103,27 @@ def volumes():
     return set(listing.decode().splitlines())
 
 
+def storefront_mounts(enabled):
+    cid = run("FIND_CORE_FOR_ENTITLEMENTS", INSTALL, "compose", "ps", "-q", "core").decode().strip()
+    check(re.fullmatch("[a-f0-9]{64}", cid), "CORE_CONTAINER_ID")
+    mounts = json.loads(run("READ_CORE_MOUNTS", "docker", "inspect", "--type", "container",
+                            "--format", "{{json .Mounts}}", cid))
+    template = {row["Destination"]: row for row in mounts if row["Destination"].startswith("/run/1sell-storefront/")}
+    paths = {"/run/1sell-storefront/inputs", "/run/1sell-storefront/ledger"} if enabled else set()
+    check(set(template) == paths and all(row["Type"] == "bind" and not row["RW"] for row in template.values()),
+          "STOREFRONT_RUNTIME_MOUNTS")
+
+
+def entitlements():
+    run("STOREFRONT_ENTITLEMENT", *TEMPLATE, "backup")
+    storefront_mounts(enabled=True)
+
+
 def restore():
     password = owner()
-    copy = Path(run("BACKUP", INSTALL, "backup").decode().strip())
+    report = Path(".local/ci-storefront-template.json")
+    copy = Path(json.loads(report.read_bytes())["copy"]) if report.is_file() else Path(
+        run("BACKUP", INSTALL, "backup").decode().strip())
     check(copy.is_absolute() and copy.is_dir(), "COPY_DIRECTORY")
     run("VERIFY_COPY", INSTALL, "verify-backup", copy)
     # Down with volumes is restricted to this run's unique project and three volumes.
@@ -119,6 +138,10 @@ def restore():
     check(owner() == password, "RESTORED_PASSWORD")
     media("RESTORED_MEDIA")
     run("RESTORED_ORDER", *SMOKE, "--verify", "--browser")
+    if report.is_file():
+        storefront_mounts(enabled=False)
+        run("RESTORED_STOREFRONT_ENTITLEMENT", *TEMPLATE, "restore")
+        storefront_mounts(enabled=True)
 
 
 def update():
@@ -176,8 +199,12 @@ def upgrade():
         images = running_build(manifest)
         if action == "update":
             check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
+            run("CANDIDATE_STOREFRONT_ENTITLEMENT", *TEMPLATE, "exercise")
+            storefront_mounts(enabled=True)
         else:
             check(images == baseline, "ORIGINAL_IMAGES")
+            storefront_mounts(enabled=False)
+            run("ROLLED_BACK_STOREFRONT_ENTITLEMENT", *TEMPLATE, "rollback")
         check(owner() == password, action.upper() + "_PASSWORD")
         media(action.upper() + "_MEDIA")
         run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
@@ -189,6 +216,7 @@ if __name__ == "__main__":
     try:
         check(os.getenv("GITHUB_ACTIONS") == "true" and re.fullmatch("onesell[0-9]+x[0-9]+", PROJECT)
               and Path.cwd() == Path(os.environ["RUNNER_TEMP"]).resolve() / "onesell", "CI_CONTEXT")
-        {"install": install, "restore": restore, "update": update, "upgrade": upgrade}[sys.argv[1]]()
+        {"install": install, "restore": restore, "update": update, "upgrade": upgrade,
+         "entitlements": entitlements}[sys.argv[1]]()
     except Exception:
         raise SystemExit("FAIL UNEXPECTED_CHECK_ERROR") from None

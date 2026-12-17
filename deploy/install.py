@@ -1,9 +1,12 @@
 """Install a private 1sell instance from independently verified public sources."""
 
 import argparse
+import base64
 import contextlib
+import csv
 import fcntl
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -13,12 +16,14 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 import urllib.request
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = ROOT / ".local"
@@ -32,6 +37,9 @@ FILES = ("state.json", "owner.json", "server.crt", "server.key", "versions.json"
          "database.dump", "media.tar", "redis.tar")
 KEYS = ("PG_PASSWORD", "MIGRATION_PASSWORD", "RUNTIME_PASSWORD", "REDIS_PASSWORD",
         "CURSOR_SECRET", "QUOTE_SECRET", "WEBHOOK_SECRET")
+TEMPLATE_MODULE = "src.core.services.storefront_entitlements"
+TEMPLATE_MOUNT = "/run/1sell-storefront"
+TEMPLATE_LIMIT = 16 * 1024
 
 
 class Failure(Exception):
@@ -61,10 +69,11 @@ def private(path):
     return path
 
 
-def write(path, data):
+def write(path, data, mode=0o600):
     if isinstance(data, dict):
         data = (json.dumps(data, sort_keys=True, indent=2) + "\n").encode()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        os.fchmod(out.fileno(), mode)
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
@@ -211,8 +220,242 @@ def docker(*args, env=None, data=None, out=None, capture=False, interactive=Fals
 def compose(cfg, *args, **kwargs):
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
     env.update(cfg, COMPOSE_PARALLEL_LIMIT="1")
+    files = ["-f", release(cfg) / "compose.yaml"]
+    if extra := template_override(cfg):
+        files.extend(("-f", extra))
     return docker("compose", "--env-file", "/dev/null", "-p", cfg["PROJECT"],
-                  "-f", release(cfg) / "compose.yaml", *args, env=env, **kwargs)
+                  *files, *args, env=env, **kwargs)
+
+
+def template_root():
+    return HOME / "storefront-entitlements"
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save_installation_identity(identity):
+    write(HOME / "installation-identity.json", identity)
+    sync_directory(HOME)
+
+
+def installation_identity(create=False):
+    path = HOME / "installation-identity.json"
+    if not os.path.lexists(path):
+        require(create and not os.path.lexists(template_root()),
+                "The installation identity is missing. Recover the current operator state.")
+        identity = {"installation_id": str(uuid.uuid4()), "storefront_initialized": False}
+        save_installation_identity(identity)
+        return identity
+    identity = json.loads(private(path).read_bytes())
+    require(isinstance(identity, dict) and set(identity) == {"installation_id", "storefront_initialized"}
+            and isinstance(identity["installation_id"], str) and type(identity["storefront_initialized"]) is bool,
+            "Invalid installation identity.")
+    identifier = uuid.UUID(identity["installation_id"])
+    require(identifier.version == 4 and str(identifier) == identity["installation_id"], "Invalid installation UUID.")
+    return identity
+
+
+def supports_templates(cfg):
+    module = Path(*TEMPLATE_MODULE.split(".")).with_suffix(".py")
+    return (release(cfg) / "1sell-core" / module).is_file()
+
+
+def bundled_template(cfg):
+    cards = json.loads((release(cfg) / "1sell-core/src/core/data/storefronts.json").read_bytes())["items"]
+    return next(card for card in cards if card["id"] == "studio-pro")
+
+
+def template_directory(path):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o750, "Unsafe storefront template directory.")
+    return info
+
+
+def template_configuration(root):
+    directory(root)
+    trust = json.loads(private(root / "trust.json").read_bytes())
+    require(isinstance(trust, dict) and set(trust) == {"installation_id", "publisher_id"}
+            and all(isinstance(value, str) for value in trust.values())
+            and trust["installation_id"] == installation_identity()["installation_id"]
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", trust["publisher_id"]),
+            "Invalid storefront trust configuration.")
+    template_directory(root / "inputs")
+    template_directory(root / "ledger")
+    return trust
+
+
+def template_environment(trust, has_card):
+    values = {
+        "INTEGRATION_ACCESS_MODE": "on-prem",
+        "STOREFRONT_ENTITLEMENTS_INSTALLATION_ID": trust["installation_id"],
+        "STOREFRONT_ENTITLEMENTS_PUBLISHER_ID": trust["publisher_id"],
+        "STOREFRONT_ENTITLEMENTS_PUBLIC_KEY_FILE": TEMPLATE_MOUNT + "/inputs/publisher.pem",
+        "STOREFRONT_ENTITLEMENTS_STATE_DIR": TEMPLATE_MOUNT + "/ledger",
+    }
+    if has_card:
+        values["STOREFRONT_ENTITLEMENTS_CARD_FILE"] = TEMPLATE_MOUNT + "/inputs/card.json"
+    return values
+
+
+def template_override(cfg):
+    root = template_root()
+    if not supports_templates(cfg) or not (root / "enabled").is_file():
+        return None
+    try:
+        private(root / "enabled")
+        trust = template_existing(root)
+        paths = [root / name for name in ("inputs", "ledger")]
+        groups = {str(template_directory(path).st_gid) for path in paths}
+        override = {"services": {"core": {
+            "environment": template_environment(trust, True),
+            "group_add": sorted(groups),
+            "volumes": [
+                {"type": "bind", "source": str(path).replace("$", "$$"), "target": TEMPLATE_MOUNT + "/" + path.name,
+                 "read_only": True, "bind": {"create_host_path": False}} for path in paths
+            ],
+        }}}
+        path = release(cfg) / "storefront-entitlements.compose.json"
+        write(path, override)
+        return path
+    except (Failure, OSError, TypeError, ValueError):
+        info("Storefront templates disabled. Check the operator state before resuming.")
+        return None
+
+
+def template_input(path, limit=TEMPLATE_LIMIT):
+    if path == "-":
+        data = sys.stdin.buffer.read(limit + 2)
+    else:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as stream:
+            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "Use a regular storefront input file.")
+            data = stream.read(limit + 2)
+    require(0 < len(data.removesuffix(b"\n")) <= limit, "Invalid storefront input size.")
+    return data
+
+
+def template_bind(path, target, read_only=False):
+    row = ["type=bind", "source=" + str(path), "target=" + target]
+    if read_only:
+        row.append("readonly")
+    output = io.StringIO()
+    csv.writer(output, lineterminator="\n").writerow(row)
+    return output.getvalue().removesuffix("\n")
+
+
+def run_template_core(cfg, root, command, inputs=None, document=None):
+    trust = template_configuration(root)
+    inputs = inputs or root / "inputs"
+    arguments = ["run", "--rm", "-i", "--network", "none", "--pull", "never", "--read-only",
+                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                 "--user", f"{os.getuid()}:{template_directory(root / 'ledger').st_gid}",
+                 "--mount", template_bind(inputs, TEMPLATE_MOUNT + "/inputs", True),
+                 "--mount", template_bind(root / "ledger", TEMPLATE_MOUNT + "/ledger")]
+    for key, value in template_environment(trust, (inputs / "card.json").is_file()).items():
+        arguments.extend(("--env", f"{key}={value}"))
+    try:
+        with tempfile.TemporaryFile(dir=HOME) as stream:
+            if document is not None:
+                stream.write(document)
+                stream.seek(0)
+            reply = docker(*arguments, "--entrypoint", "python",
+                           f"{cfg['PROJECT']}-core:{cfg['BUILD_ID']}", "-B", "-m", TEMPLATE_MODULE, command,
+                           data=stream, capture=True)
+        status = json.loads(reply)["status"]
+        require(status in ("initialized", "unchanged", "imported"), "Unexpected storefront command result.")
+        return status
+    except (Failure, ValueError, TypeError, KeyError):
+        raise Failure("Storefront entitlement operation rejected. Check the signed document, trusted inputs and local image.") from None
+
+
+def template_existing(root):
+    require(installation_identity()["storefront_initialized"], "Initialize storefront templates first.")
+    require(root.is_dir() and not root.is_symlink(), "Initialize storefront templates first.")
+    trust = template_configuration(root)
+    ledger = root / "ledger"
+    require(all((ledger / name).is_file() and not (ledger / name).is_symlink()
+                for name in (".initialized", "state.json")), "The current operator ledger is missing.")
+    return trust
+
+
+def set_template_enabled(root, enabled):
+    path = root / "enabled"
+    if enabled:
+        write(path, b"enabled\n")
+    else:
+        path.unlink(missing_ok=True)
+    sync_directory(root)
+
+
+def manage_template(cfg, args):
+    root = template_root()
+    command = args.template_action
+    if command != "identity":
+        require(supports_templates(cfg), "This Core build does not support storefront entitlements.")
+    if command == "init":
+        identity = installation_identity(create=True)
+        require(not identity["storefront_initialized"], "This installation already used storefront entitlements. Keep its current ledger.")
+        require(not os.path.lexists(root), "Storefront trust already exists. Keep its installation ID and ledger.")
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.publisher_id), "Invalid publisher ID.")
+        key = template_input(args.public_key)
+        require(re.fullmatch(rb"-----BEGIN (RSA )?PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+"
+                             rb"-----END (RSA )?PUBLIC KEY-----\r?\n?", key), "Provide an RSA public key in PEM format.")
+        with tempfile.TemporaryDirectory(dir=HOME) as temp:
+            draft = directory(Path(temp) / "trust")
+            for name in ("inputs", "ledger"):
+                (draft / name).mkdir(mode=0o700)
+                (draft / name).chmod(0o750)
+            trust = {"installation_id": identity["installation_id"], "publisher_id": args.publisher_id}
+            write(draft / "trust.json", trust)
+            write(draft / "inputs/publisher.pem", key, 0o640)
+            write(draft / "inputs/card.json", bundled_template(cfg), 0o640)
+            run_template_core(cfg, draft, "init")
+            os.replace(draft, root)
+        save_installation_identity({**identity, "storefront_initialized": True})
+        set_template_enabled(root, True)
+        start(cfg)
+        print(json.dumps(trust))
+        return
+    if command == "suspend":
+        require(root.is_dir() and not root.is_symlink(), "Initialize storefront templates first.")
+        directory(root)
+        set_template_enabled(root, False)
+        start(cfg)
+        return
+    trust = template_existing(root)
+    enabled = (root / "enabled").is_file()
+    if command == "identity":
+        print(json.dumps({**trust, "enabled": enabled and supports_templates(cfg)}))
+    elif command == "resume":
+        set_template_enabled(root, True)
+        start(cfg)
+    else:
+        document = template_input(args.document)
+        if args.card:
+            card = template_input(args.card)
+            # A staged card can only be installed with a matching, signed active document.
+            try:
+                encoded = document.strip().split(b".")[1]
+                claim = json.loads(base64.b64decode(encoded + b"=" * (-len(encoded) % 4), altchars=b"-_", validate=True))
+                require(claim["status"] == "active", "A replacement card requires an active entitlement.")
+            except (ValueError, TypeError, IndexError, KeyError, RecursionError):
+                raise Failure("Invalid storefront entitlement for the replacement card.") from None
+            with tempfile.TemporaryDirectory(dir=HOME) as temp:
+                staged = Path(temp)
+                write(staged / "publisher.pem", template_input(root / "inputs/publisher.pem"))
+                write(staged / "card.json", card)
+                status = run_template_core(cfg, root, "import", inputs=staged, document=document)
+            current = root / "inputs/card.json"
+            write(current, card, 0o640)
+        else:
+            status = run_template_core(cfg, root, "import", document=document)
+        print(json.dumps({"status": status}))
 
 
 def empty_project(cfg):
@@ -459,6 +702,10 @@ def deploy(action, old, copy=None, replacement=None):
             # Remove stopped containers, never their volumes. Enforce fresh mounts.
             compose(old, "down")
         if copy:
+            root = template_root()
+            if os.path.lexists(root):
+                directory(root)
+                set_template_enabled(root, False)
             copy_settings(copy, replacement)
         switched = True
         migrate(cfg, copy or safety)
@@ -535,6 +782,7 @@ def main():
     sub = parser.add_subparsers(dest="action")
     for mode in ("install", "verify-sources", "check-config", "backup", "rotate-password", "renew-tls", "update"):
         sub.add_parser(mode)
+    sub.add_parser("identity", help="Show the persistent local installation UUID")
     for mode in ("restore", "rollback"):
         command = sub.add_parser(mode)
         if mode == "restore":
@@ -543,11 +791,27 @@ def main():
         command.add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("verify-backup").add_argument("path", type=Path)
     sub.add_parser("compose").add_argument("args", nargs=argparse.REMAINDER)
+    templates = sub.add_parser("storefront-template", help="Manage offline storefront entitlements")
+    commands = templates.add_subparsers(dest="template_action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--publisher-id", required=True)
+    init.add_argument("--public-key", type=Path, required=True)
+    commands.add_parser("identity")
+    commands.add_parser("suspend")
+    resume = commands.add_parser("resume")
+    resume.add_argument("--confirm-current-ledger", action="store_true", required=True)
+    document = commands.add_parser("import")
+    document.add_argument("document", nargs="?", default="-")
+    document.add_argument("--card", type=Path, help="Install a matching updated declaration with this signed document")
     args = parser.parse_args()
     action = args.action or "install"
     directory(HOME)
     with open(HOME / "install.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if action == "identity":
+            identity = installation_identity(create=True)
+            print(json.dumps({"installation_id": identity["installation_id"]}))
+            return
         if action == "verify-sources":
             sources()
             return
@@ -563,6 +827,8 @@ def main():
         require(cfg or action in ("install", "restore"), "Run ./install.sh or restore a backup first.")
         require(action == "rotate-password" or not (HOME / "owner.pending").exists(),
                 "Finish the interrupted password rotation before continuing.")
+        if action == "storefront-template":
+            return manage_template(cfg, args)
         if action == "backup":
             require(volumes(cfg) == 3, "Missing volumes. Restore a verified backup before continuing.")
             try:
