@@ -4,7 +4,7 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Preview.** The `main` branch tracks the `0.1.44-rc.2` candidate for local testing. This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled. Use test data.
+**Testing preview.** [1sell v0.1.44-rc.2](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.44-rc.2) is for local testing with synthetic data. This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled. The release page contains the installer archive and its `SHA256SUMS` file.
 
 ## Install locally
 
@@ -13,7 +13,7 @@ On Linux, install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](http
 For an external installation, read [Domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before the first run. For a local test, use these commands.
 
 ```sh
-git clone https://github.com/msrv-1sell/1sell.git
+git clone --branch v0.1.44-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git
 cd 1sell
 ./install.sh verify-sources
 ./install.sh
