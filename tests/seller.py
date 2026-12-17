@@ -33,13 +33,15 @@ def request(path, token=None, product=None):
 
 
 def check_order(token, sample, offer_id):
-    order_id = "order-" + sample
+    order_id = state["order"]
     orders = request(shop + "/orders", token)
     require([row["id"] for row in orders] == [order_id], "seller order list")
     detail = request(shop + "/orders/detail?" + urlencode({"order_id": order_id}), token)
+    shipping = ({"method": None, "address": "1 Example Street", "fee": None}
+                if order_id.startswith("web-") else None)
     require(detail["id"] == order_id and detail["channel"] == "web"
             and detail["status"] == "new" and Decimal(detail["total"]) == 250
-            and detail["payment_status"] is None and detail["shipping"] is None,
+            and detail["payment_status"] is None and detail["shipping"] == shipping,
             "seller order status, total or side effects")
     line, = detail["items"]
     require(line["offer_id"] == offer_id and line["sku"] == sample

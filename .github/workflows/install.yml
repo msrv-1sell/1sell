@@ -37,7 +37,7 @@ jobs:
           test -x install.sh
           test ! -e .local
           test ! -e .env
-      - name: Build, create a product in Chromium, order via the storefront API and repeat setup
+      - name: Build, publish a product and place a guest order in Chromium, then repeat setup
         shell: bash
         run: |
           cd "$RUNNER_TEMP/onesell"

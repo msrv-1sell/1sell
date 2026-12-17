@@ -8,7 +8,7 @@ Run maintenance commands from the installation directory. `./install.sh compose 
 
 - Limit access to the host, Docker and the seller dashboard. Restrict access to `.local/state.json`, `.local/owner.json` and `.local/tls/server.key`. Keep the `.local` directory outside version control and public web paths.
 - Keep PostgreSQL, Redis and Core off public interfaces. The Compose deployment uses internal networks for the applications. Only Nginx joins the edge network and publishes the storefront and dashboard over HTTPS. Review the published ports after changes to Docker or the firewall.
-- External integrations, provider sign-in, email, payments and AI services are outside the preview setup. Keep them disabled for local and recovery tests.
+- External integrations, provider sign-in, email, external payments and AI services are outside the preview setup. Keep them disabled for local and recovery tests.
 
 ## Password and TLS maintenance
 
@@ -39,12 +39,16 @@ Copy the complete private backup directory, including `SHA256SUMS`, to separate 
 
 ## Restore
 
-Use the installer revision that matches the saved `versions.json`. For a rehearsal use an isolated host, with a copy of the complete backup readable only by the restoring user. The backup carries its original Compose project name, site names and ports. Make sure that they are available on the target and that the recovered site cannot reach live providers. On an existing installation, restoration requires the same Compose project and replaces the running data with the selected backup.
+In a new directory, check out the installer revision that matches the backup’s `versions.json`. Do not run `./install.sh` before restoring. Put the complete backup in an owner-only directory and verify it. Use a disposable or isolated host for recovery tests and make sure no live providers are reachable.
+
+The installer uses the backup’s Compose project name, DNS names and ports. The project and ports must be free on the target host. In a new installation directory you can choose a distinct project with `COMPOSE_PROJECT_NAME` on the restore command. To replace the data of an existing installation, use its existing project. If the backup used an external bind address, explicitly pass that same `BIND_ADDRESS` on the restore command. The new project name does not change the stored hostnames or ports.
 
 ```sh
 ./install.sh verify-backup /secure/backups/onesell-copy
 ./install.sh restore /secure/backups/onesell-copy --confirm
 ```
+
+If the backup’s certificate expired, add `--renew-tls` to the restore command. With a local certificate this generates a new certificate. For external HTTPS, supply a valid replacement chain and key via `TLS_CERT_FILE` and `TLS_KEY_FILE`. Recheck both HTTPS sites.
 
 Sign in as the owner and check a known product with an image, its stock, and an existing order. Verify the storefront and dashboard before directing any user traffic to the restored instance.
 
@@ -53,6 +57,8 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 1. Keep the current installer revision and a verified external backup. Rehearse the update against an isolated restore first.
 2. In the same installation directory, check out the target 1sell revision. Keep `.local` in place and verify the pinned sources with `./install.sh verify-sources`.
 3. Run `./install.sh update` in a maintenance window. The installer prepares the new build, saves a pre-update backup and migrates a copy into new volumes. If activation fails, it restarts the previous instance when its volumes are available. Confirm that the storefront, owner sign-in, product media and a test order work before resuming normal traffic.
+
+After an update, the old volumes, images and backups remain available. Once the new version is accepted, verify an independent backup and identify the exact unused resources before manual cleanup. Keep the current volumes, the previous build needed for rollback and the recovery copies. Avoid blanket Docker pruning.
 
 ## Roll back
 

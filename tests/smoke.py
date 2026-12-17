@@ -12,7 +12,7 @@ import secrets
 import ssl
 import subprocess
 import sys
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 TESTS = Path(__file__).resolve().parent
 CERT = Path(".local/tls/server.crt")
@@ -74,6 +74,73 @@ def place_order(port, state):
     order = fetch(port, "/api/orders", {"id": order_id, "channel": "web", "items": [line]})
     require(order["id"] == order_id and order["status"] == "new"
             and order["total"] == 250, "guest order")
+    return order_id
+
+
+def checkout(page, title):
+    """Use only the visible guest flow. Observe the app's requests without replaying them."""
+    orders = []
+    clears = []
+    failures = []
+
+    def observe(response):
+        path = urlsplit(response.url).path
+        if path == "/api/orders" and response.request.method == "POST":
+            orders.append(response.status)
+        if path == "/api/cart" and response.request.method == "DELETE":
+            clears.append(response.status)
+        if response.status >= 400 and path.startswith(("/api/cart", "/api/orders")):
+            failures.append(response.status)
+
+    page.on("response", observe)
+    card = page.locator(".catalog-product").filter(has_text=title)
+    with page.expect_response(lambda r: r.request.method == "POST"
+                              and urlsplit(r.url).path == "/api/cart/items") as added:
+        card.get_by_role("button").click()
+    require(added.value.ok, "guest cart add")
+    cart_link = page.locator('a[href="/cart"]').first
+    cart_link.click()
+    row = page.locator(".cart-item-row").filter(has_text=title)
+    with page.expect_response(lambda r: r.request.method == "PATCH"
+                              and urlsplit(r.url).path.startswith("/api/cart/items/")) as updated:
+        row.get_by_role("spinbutton").fill("2")
+    require(updated.value.ok, "guest cart quantity")
+    row.locator(".cart-item-total").filter(has_text="250").wait_for()
+    page.get_by_role("link", name="Перейти к оформлению").click()
+    page.locator(".checkout-item-row").filter(has_text=title).filter(has_text="x 2").wait_for()
+    page.locator("#checkout-name").fill("Test Buyer")
+    page.locator("#checkout-email").fill("buyer@example.com")
+    page.get_by_text("Загрузка конфигурации адреса...", exact=True).wait_for(state="hidden")
+    manual = page.get_by_role("button", name="Ввести адрес вручную", exact=True)
+    if manual.is_visible():
+        manual.click()
+    for field, value in (("Строка адреса", "1 Example Street"), ("Город", "Example City"),
+                         ("Индекс", "000000"), ("Страна", "RU")):
+        page.get_by_placeholder(field, exact=True).fill(value)
+
+    with page.expect_response(lambda r: r.request.method == "POST"
+                              and urlsplit(r.url).path == "/api/orders") as placed:
+        page.get_by_role("button", name="Создать заказ", exact=True).click()
+    require(placed.value.status == 201, "guest order submission")
+    order = placed.value.json()
+    require(order["status"] == "new" and order["total"] == 250
+            and re.fullmatch(r"web-[a-zA-Z0-9-]+", order["id"]), "guest order response")
+    receipt = page.get_by_role("heading", name=f'Заказ №{order["id"]} принят', exact=True)
+    receipt.or_(page.get_by_text("Заказ недоступен.", exact=True)).first.wait_for()
+    require(not failures and clears == [204] and receipt.is_visible()
+            and page.get_by_text(re.compile(r"^Сумма 250,00\s*₽$")).is_visible()
+            and "Ошибка при очистке корзины" not in page.locator("body").inner_text(),
+            "guest order receipt or cart cleanup")
+    cart_link.click()
+    page.wait_for_url("**/cart")
+    # The first render can be empty before hydration. Require a fresh empty server cart.
+    with page.expect_response(lambda r: r.request.method == "GET"
+                              and urlsplit(r.url).path == "/api/cart") as cart:
+        page.reload()
+    require(cart.value.ok and cart.value.json()["items"] == [], "guest cart after order")
+    page.get_by_text("Корзина пуста", exact=True).wait_for()
+    require(orders == [201] and not failures, "guest order duplicate or API error")
+    return order["id"]
 
 
 def browser(store, admin, state, owner, *, create=False):
@@ -90,7 +157,7 @@ def browser(store, admin, state, owner, *, create=False):
             "--host-resolver-rules=MAP localhost 127.0.0.1, MAP * ~NOTFOUND",
             "--no-proxy-server",
         ])
-        for port in ((admin,) if create else (store, admin)):
+        for port in ((admin, store) if create else (store, admin)):
             origin = f"https://localhost:{port}"
             context = chrome.new_context(service_workers="block")
             context.route("**/*", lambda route: route.continue_()
@@ -119,11 +186,21 @@ def browser(store, admin, state, owner, *, create=False):
                     for name, value in fields.items():
                         form.locator(f'input[name="{name}"]').fill(value)
                     form.locator('button[type="submit"]').click()
-                else:
-                    page.locator("#orders summary").filter(has_text="order-" + state["sample"]).wait_for()
                 page.locator("#catalog th").filter(has_text=title).wait_for()
+                if not create:
+                    summary = page.locator("#orders summary").filter(has_text=state["order"])
+                    summary.click()
+                    summary.locator("xpath=..").get_by_role("link", name="Открыть заказ").click()
+                    page.locator(".order-number").filter(has_text=state["order"]).wait_for()
+                    cells = page.locator("table[aria-labelledby=order-items] tbody tr").inner_text()
+                    details = page.locator("main section dl").first.inner_text()
+                    require(title in cells and state["sample"] in cells and "2" in cells.split("\t")
+                            and "125,00" in cells and "Новый" in details and "250,00" in details,
+                            "seller order page")
             else:
                 page.locator("#catalog").get_by_text(title, exact=True).first.wait_for()
+                if create:
+                    state["order"] = checkout(page, title)
             require(page.url.startswith(origin + "/") and not errors, "browser origin or JavaScript failure")
             context.close()
         chrome.close()
@@ -168,7 +245,8 @@ def main():
         else:
             state["product"] = seller("create", state, owner)
         state["offer"] = catalog(store, state)
-        place_order(store, state)
+        if not args.browser:
+            state["order"] = place_order(store, state)
         state["created"] = seller("verify", state, owner)
         with os.fdopen(os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             json.dump(state, file)
@@ -176,7 +254,7 @@ def main():
         require(not state_path.is_symlink() and state_path.stat().st_mode & 0o077 == 0,
                 "smoke state must be private")
         state = json.loads(state_path.read_text())
-        require(set(state) == {"sample", "product", "offer", "created"}
+        require(set(state) == {"sample", "product", "offer", "created", "order"}
                 and all(isinstance(value, str) and value for value in state.values())
                 and re.fullmatch("[0-9a-f]{16}", state["sample"]), "invalid smoke state")
         require(catalog(store, state) == state["offer"], "public offer identity")

@@ -22,8 +22,8 @@ python3 -IB tests/smoke.py --mark
 python3 -IB tests/smoke.py --verify --browser
 ```
 
-- `--create --browser` checks the empty shop, signs into the dashboard and creates one product with stock. It checks the public catalog, adds two units to a guest cart and submits an order through the storefront HTTPS API. Separate Chromium contexts check the storefront and the seller’s order list. The local dashboard must not show hosted billing or the hosted MCP address.
-- `--verify` signs in again and checks the original product and offer identifiers, order ID, timestamp, item, price, quantity, total and unpaid status. Add `--browser` to check both interfaces again. Omitting `--browser` during creation uses the seller API to create the product.
+- `--create --browser` checks the empty shop, signs into the dashboard and creates one product with stock. A separate guest browser context adds the item to the cart, sets the quantity to two, fills in a synthetic address and clicks «Создать заказ». The test expects one order, a visible receipt, an empty cart after reload and matching order details in the dashboard. The local dashboard must not show hosted billing or the hosted MCP address.
+- `--verify` signs in again and checks the original product and offer identifiers, order ID, timestamp, item, price, quantity, total and unpaid status. Add `--browser` to check both interfaces again. Omitting `--browser` during creation uses APIs for product and order creation and skips the UI, receipt and cart cleanup checks.
 - `--mark` changes the sample title after the backup. A subsequent `--verify` should fail until recovery restores the title. On a disposable GitHub runner the workflow instead removes the test volumes before recovery and also checks uploaded storage.
 
 The Core probes run through `./install.sh compose exec -T core` so Core needs no published port. Credentials pass through stdin. The only persisted test state is `$RUNNER_TEMP/1sell-smoke.json`, with synthetic identifiers and an order timestamp. Keep the installation directory and backups private. Delete the temporary state when finished. Do not retry creation on a partially populated shop.

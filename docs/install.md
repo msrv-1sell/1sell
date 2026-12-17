@@ -50,7 +50,7 @@ TLS_KEY_FILE=/secure/tls/privkey.pem \
 ./install.sh
 ```
 
-`TLS_CERT_FILE` and `TLS_KEY_FILE` must be supplied together for an external bind. The default HTTPS ports remain `8443` for the storefront and `9443` for the dashboard. Include them in the browser URLs unless you choose different ports. Allow access only to the intended HTTPS ports. Core, PostgreSQL, Redis and the background services stay behind the ingress. Verify both URLs and certificates from your browser before entering credentials.
+To validate the settings without starting services, use `./install.sh check-config` with the same environment. `TLS_CERT_FILE` and `TLS_KEY_FILE` must be supplied together for an external bind. The default HTTPS ports remain `8443` for the storefront and `9443` for the dashboard. Include them in the browser URLs unless you choose different ports. Allow access only to the intended HTTPS ports. Core, PostgreSQL, Redis and the background services stay behind the ingress. Verify both URLs and certificates from your browser before entering credentials.
 
 On a first installation, you can also set `COMPOSE_PROJECT_NAME` to isolate the Compose resources, `STORE_PORT` and `SELLER_PORT` to choose free HTTPS ports, and `OWNER_EMAIL` to choose the first owner's email. Run a second test installation in its own directory with its own project name and free ports.
 
@@ -60,7 +60,7 @@ Open the seller dashboard and sign in with the email and password in `.local/own
 
 ## Publish a product and place a test order
 
-1. In the dashboard, open **Каталог** (Catalogue), then **Добавить товар или обновить по внешнему ID** (Add or update a product). Enter a unique external ID and title. Fill in all three offer fields: **SKU**, **Цена в рублях** (price in roubles) and **Остаток, шт.** (stock). Choose **Сохранить товар** (Save product) to make the offer available on the storefront.
+1. In the dashboard, open **Каталог** (Catalogue), then **Добавить товар или обновить по внешнему ID** (Add or update a product). Enter a unique external ID and title. Fill in **SKU**, **Цена в рублях** (price in roubles) and **Остаток, шт.** (stock). Choose **Сохранить товар** (Save product) to make the offer available on the storefront.
 2. In a separate browser session, add the product to the cart and open checkout. Complete the name, email and address fields with test data and choose **Создать заказ** (Create order). Leave payment buttons alone. The local checkout can record the order without a payment or a carrier request.
 3. Open Orders in the dashboard. Find the order and compare the product, quantity, total and status with the checkout result. This confirms that the storefront and dashboard are using the same store.
 

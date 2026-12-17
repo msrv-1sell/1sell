@@ -7,6 +7,7 @@ x-runtime: &runtime
     ENV: production
     ENVIRONMENT: production
     AUTH_MODE: password
+    ADDRESS_AUTOCOMPLETE_ENABLED: 'false'
     INTEGRATION_ACCESS_MODE: on-prem
     DB_PORT: "5432"
     DB_HOST: postgres

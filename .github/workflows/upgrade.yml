@@ -1,0 +1,46 @@
+name: Test an upgrade from a previous 1sell build
+on:
+  workflow_dispatch:
+    inputs:
+      previous_commit:
+        description: Full SHA of an earlier main commit with installation smoke tests
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      COMPOSE_PROJECT_NAME: onesell${{ github.run_id }}x${{ github.run_attempt }}
+      NEXT_TELEMETRY_DISABLED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Extract a verified ancestor and the proposed upgrade
+        env:
+          PREVIOUS: ${{ inputs.previous_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$PREVIOUS" =~ ^[0-9a-f]{40}$ && "$PREVIOUS" != "$GITHUB_SHA" ]]
+          test "$(git cat-file -t "$PREVIOUS")" = commit
+          git merge-base --is-ancestor "$PREVIOUS" HEAD
+          git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
+          git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
+      - name: Place one order by API, upgrade and roll back using that order
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/onesell"
+          python3 -IB "$GITHUB_WORKSPACE/.github/ci.py" upgrade

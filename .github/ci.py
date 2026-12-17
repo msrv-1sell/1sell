@@ -35,6 +35,14 @@ DIAGNOSTICS = {
     b"Core API probe failed": "CORE_API",
     b"public catalog entry": "CATALOG",
     b"guest order": "ORDER",
+    b"guest cart": "CART",
+    b"guest order receipt or cart cleanup": "RECEIPT_OR_CART_CLEANUP",
+    b"guest order duplicate or API error": "ORDER_DUPLICATE_OR_API",
+    b"seller order page": "SELLER_ORDER_PAGE",
+    b"browser load": "BROWSER_LOAD",
+    b"browser origin": "BROWSER_ORIGIN_OR_JS",
+    b"unexpected SaaS": "UNEXPECTED_SAAS",
+    b"unexpected hosted": "UNEXPECTED_HOSTED_URL",
     b"seller order": "SELLER_ORDER",
     b"TimeoutError": "TIMEOUT",
 }
@@ -122,11 +130,65 @@ def update():
         run(name.upper() + "_ORDER", *SMOKE, "--verify")
 
 
+def running_build(manifest):
+    state = json.loads(Path(".local/state.json").read_bytes())
+    build = state["BUILD_ID"]
+    check(state["PROJECT"] == PROJECT and re.fullmatch("[a-f0-9]{16}", build), "ACTIVE_PROJECT")
+    installed = Path(".local/releases") / build / "versions.json"
+    check(installed.read_bytes() == manifest, "ACTIVE_MANIFEST")
+    images = {}
+    for component, service in (("1sell-admin", "seller"), ("1sell-core", "core"),
+                               ("1sell-storefront", "storefront")):
+        cid = run("FIND_" + service.upper(), INSTALL, "compose", "ps", "-q", service).decode().strip()
+        check(re.fullmatch("[a-f0-9]{64}", cid), "CONTAINER_ID")
+        tag, image = run("INSPECT_" + service.upper(), "docker", "inspect", "--type", "container",
+                         "--format", "{{.Config.Image}} {{.Image}}", cid).decode().split()
+        check(tag == f"{PROJECT}-{service}:{build}" and re.fullmatch("sha256:[a-f0-9]{64}", image),
+              "ACTIVE_" + service.upper())
+        images[component] = image
+    return images
+
+
+def upgrade():
+    # Keep the original API test and state format throughout. Never recreate the order.
+    current = Path.cwd()
+    original = current.with_name("original")
+    candidate = current.with_name("candidate")
+    check(not any((p / ".local").exists() for p in (current, candidate)), "CLEAN_TREES")
+    before = Path("versions.json").read_bytes()
+    after = (candidate / "versions.json").read_bytes()
+    old, new = json.loads(before), json.loads(after)
+    changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
+    check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
+    run("INSTALL_PREVIOUS", INSTALL)
+    baseline = running_build(before)
+    password = owner()
+    run("CREATE_BASELINE_ORDER", *SMOKE, "--create")
+    media("WRITE_BASELINE_MEDIA", write=True)
+
+    # Replace the installer in place without carrying obsolete scripts into the new release.
+    current.rename(original)
+    candidate.rename(current)
+    (original / ".local").rename(current / ".local")
+    os.chdir(current)
+    for action, manifest in (("update", after), ("rollback", before)):
+        run(action.upper(), INSTALL, action, *(["--confirm"] if action == "rollback" else []))
+        images = running_build(manifest)
+        if action == "update":
+            check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
+        else:
+            check(images == baseline, "ORIGINAL_IMAGES")
+        check(owner() == password, action.upper() + "_PASSWORD")
+        media(action.upper() + "_MEDIA")
+        run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
+            original / "tests/smoke.py", "--verify")
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     try:
         check(os.getenv("GITHUB_ACTIONS") == "true" and re.fullmatch("onesell[0-9]+x[0-9]+", PROJECT)
               and Path.cwd() == Path(os.environ["RUNNER_TEMP"]).resolve() / "onesell", "CI_CONTEXT")
-        {"install": install, "restore": restore, "update": update}[sys.argv[1]]()
+        {"install": install, "restore": restore, "update": update, "upgrade": upgrade}[sys.argv[1]]()
     except Exception:
         raise SystemExit("FAIL UNEXPECTED_CHECK_ERROR") from None
