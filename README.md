@@ -4,13 +4,28 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** This copy is [1sell 0.1.45-rc.1](docs/preview-0.1.45-rc.1.md), for local testing with synthetic data. For the latest verified build, use the [1sell releases page](https://github.com/msrv-1sell/1sell/releases). This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled.
+**Testing preview.** [1sell v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) is for local testing with synthetic data. See the [preview notes](docs/preview-0.1.45-rc.1.md). This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled.
 
 ## Install locally
 
 On Linux, install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) 2.24 or newer. Source verification works without Docker. Building the applications requires access to GitHub, Docker Hub, npm, PyPI and system package repositories.
 
-Download the installer archive and its `SHA256SUMS` from the same verified release. Run `sha256sum --check SHA256SUMS` in the download directory and confirm the installer archive reports `OK` before extracting it. Open the extracted directory and run the commands below. If you already extracted a verified installer archive, use that directory. The `release` field in its [`versions.json`](versions.json) identifies the copy. Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before installing on a public interface.
+Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before installing on a public interface.
+
+### From the installer archive
+
+Download the installer archive and its `SHA256SUMS` from the release linked above. Run `sha256sum --check SHA256SUMS` in the download directory and confirm the installer archive reports `OK` before extracting it. Open the extracted directory. If you already extracted a verified installer archive, use that directory. The `release` field in its [`versions.json`](versions.json) identifies the copy.
+
+### From Git
+
+```sh
+git clone --branch v0.1.45-rc.1 --single-branch https://github.com/msrv-1sell/1sell.git
+cd 1sell
+```
+
+### Run the installer
+
+Run these commands from the extracted archive or the Git checkout.
 
 ```sh
 ./install.sh verify-sources
