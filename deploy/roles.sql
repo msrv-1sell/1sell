@@ -1,0 +1,15 @@
+\getenv migrate_secret MIGRATION_PASSWORD
+\getenv runtime_secret RUNTIME_PASSWORD
+BEGIN;
+CREATE ROLE onesell_migrator LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'migrate_secret';
+CREATE ROLE onesell_runtime LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'runtime_secret';
+ALTER DATABASE onesell OWNER TO onesell_migrator;
+REVOKE ALL ON DATABASE onesell FROM PUBLIC;
+GRANT CONNECT ON DATABASE onesell TO onesell_runtime;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO onesell_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE onesell_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO onesell_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE onesell_migrator IN SCHEMA public
+  GRANT USAGE ON SEQUENCES TO onesell_runtime;
+COMMIT;

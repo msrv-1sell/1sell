@@ -1,0 +1,132 @@
+"""Private, disposable installation checks for GitHub-hosted runners."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+INSTALL = "./install.sh"
+SMOKE = (sys.executable, "-IB", "tests/smoke.py")
+MEDIA = (INSTALL, "compose", "exec", "-T", "core", "python", "-IB", "-c")
+MARKER = "b'1sell media recovery check'"
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME", "")
+# Never print process output, paths, command arguments, browser traces or credentials.
+STAGES = {
+    b"Checking the Compose model.": "CONFIG",
+    b"Building core.": "BUILD_CORE",
+    b"Building seller.": "BUILD_DASHBOARD",
+    b"Building storefront.": "BUILD_STOREFRONT",
+    b"Checking dependencies.": "DEPENDENCIES",
+    b"Starting PostgreSQL and creating separate database roles.": "DATABASE",
+    b"Restoring the database, media and queue into new volumes.": "READ_COPY",
+    b"Applying Core migrations.": "MIGRATE",
+    b"Creating the first shop owner.": "FIRST_OWNER",
+    b"Starting services and verifying HTTPS.": "START_HTTPS",
+    b"Backup file set and SHA-256 checksums verified.": "COPY_CHECKSUMS",
+    b"Quiescing writers. Do not interrupt the backup.": "QUIESCE",
+}
+DIAGNOSTICS = {
+    b"No space left on device": "DISK_FULL",
+    b"Download checksum failed": "SOURCE_CHECKSUM",
+    b"Unsafe source member": "SOURCE_ARCHIVE",
+    b"TLS handshake failed": "TLS",
+    b"Core API probe failed": "CORE_API",
+    b"public catalog entry": "CATALOG",
+    b"guest order": "ORDER",
+    b"seller order": "SELLER_ORDER",
+    b"TimeoutError": "TIMEOUT",
+}
+
+
+def check(condition, code):
+    if not condition:
+        raise SystemExit(f"FAIL {code}")
+    print(f"PASS {code}", flush=True)
+
+
+def run(code, *command):
+    print(f"RUN {code}", flush=True)
+    proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
+    for line in proc.stderr.splitlines():
+        if line in STAGES:
+            print(f"STAGE {STAGES[line]}", flush=True)
+    if proc.returncode:
+        for pattern, reason in DIAGNOSTICS.items():
+            if pattern in proc.stderr or pattern in proc.stdout:
+                print(f"CHECK {reason}", flush=True)
+        raise SystemExit(f"FAIL {code} exit={proc.returncode}")
+    print(f"PASS {code}", flush=True)
+    return proc.stdout
+
+
+def media(code, write=False):
+    probe = f"p.open('xb').write({MARKER})" if write else f"raise SystemExit(p.read_bytes() != {MARKER})"
+    run(code, *MEDIA, "from pathlib import Path; p = Path('/data/media/ci-probe.bin'); " + probe)
+
+
+def owner():
+    info = json.loads(Path(".local/owner.json").read_bytes())
+    check(info["email"] == "owner@example.com" and info["password"], "SYNTHETIC_OWNER")
+    return info["password"]
+
+
+def install():
+    check(not Path(".local").exists(), "EMPTY_INSTALLATION")
+    run("CONFIG", INSTALL, "check-config")
+    run("SOURCES", INSTALL, "verify-sources")
+    run("INSTALL", INSTALL)
+    original = owner()
+    run("PRODUCT_ORDER", *SMOKE, "--create", "--browser")
+    media("WRITE_MEDIA", write=True)
+    run("REPEAT_INSTALL", INSTALL)
+    check(owner() == original, "SAME_PASSWORD")
+    run("ORDER_AFTER_REPEAT", *SMOKE, "--verify")
+    run("ROTATE_PASSWORD", INSTALL, "rotate-password")
+    check(owner() != original, "NEW_PASSWORD")
+    run("ORDER_AFTER_ROTATION", *SMOKE, "--verify")
+
+
+def volumes():
+    listing = run("LIST_VOLUMES", "docker", "volume", "ls", "-q",
+                  "--filter", f"label=com.docker.compose.project={PROJECT}")
+    return set(listing.decode().splitlines())
+
+
+def restore():
+    password = owner()
+    copy = Path(run("BACKUP", INSTALL, "backup").decode().strip())
+    check(copy.is_absolute() and copy.is_dir(), "COPY_DIRECTORY")
+    run("VERIFY_COPY", INSTALL, "verify-backup", copy)
+    # Down with volumes is restricted to this run's unique project and three volumes.
+    check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
+    state = json.loads(Path(".local/state.json").read_bytes())
+    check(state["PROJECT"] == PROJECT and re.fullmatch("[a-f0-9]{16}", state["DATA_ID"]), "PROJECT")
+    prefix = f"{PROJECT}_{state['DATA_ID']}_"
+    check(volumes() == {prefix + kind for kind in ("postgres", "media", "redis")}, "VOLUME_SCOPE")
+    run("DROP_TEST_VOLUMES", INSTALL, "compose", "down", "--volumes", "--remove-orphans")
+    check(not volumes(), "EMPTY_STORAGE")
+    run("RESTORE", INSTALL, "restore", copy, "--confirm")
+    check(owner() == password, "RESTORED_PASSWORD")
+    media("RESTORED_MEDIA")
+    run("RESTORED_ORDER", *SMOKE, "--verify", "--browser")
+
+
+def update():
+    password = owner()
+    for name in ("update", "rollback"):
+        run(name.upper(), INSTALL, name, *(["--confirm"] if name == "rollback" else []))
+        check(owner() == password, name.upper() + "_PASSWORD")
+        media(name.upper() + "_MEDIA")
+        run(name.upper() + "_ORDER", *SMOKE, "--verify")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        check(os.getenv("GITHUB_ACTIONS") == "true" and re.fullmatch("onesell[0-9]+x[0-9]+", PROJECT)
+              and Path.cwd() == Path(os.environ["RUNNER_TEMP"]).resolve() / "onesell", "CI_CONTEXT")
+        {"install": install, "restore": restore, "update": update}[sys.argv[1]]()
+    except Exception:
+        raise SystemExit("FAIL UNEXPECTED_CHECK_ERROR") from None

@@ -1,0 +1,18 @@
+{
+  "release": "0.1.44-rc.1",
+  "api": "0.1.44",
+  "components": {
+    "1sell-core": {
+      "commit": "c8462c7732011f8d38bfb9dd7059cb7a12ea7748",
+      "sha256": "4dddcb927bd49245d5d7088e41a2e6d5f587068f2f21ace761205138629cb342"
+    },
+    "1sell-admin": {
+      "commit": "53245dbaa054721cd1891c525b7c2d7d672fe31a",
+      "sha256": "408c67b1a958d17148f921062fa93ee1f761ec9e71291791857d9f951e8a5bc0"
+    },
+    "1sell-storefront": {
+      "commit": "52dfe7ad6ca47c576f09d6295cfdfed94ffecfa7",
+      "sha256": "5a52e8a84e9e63df86e635f2678f013db03a513a761445591984d54d1db0d30f"
+    }
+  }
+}

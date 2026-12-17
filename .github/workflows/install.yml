@@ -1,0 +1,56 @@
+name: Test the 1sell installation
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      COMPOSE_PROJECT_NAME: onesell${{ github.run_id }}x${{ github.run_attempt }}
+      NEXT_TELEMETRY_DISABLED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Prepare Chromium and a clean source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          docker compose version
+          docker buildx version
+          python3 -m pip install --only-binary=:all: playwright==1.57.0
+          python3 -m playwright install chromium --only-shell
+          git archive --prefix=onesell/ HEAD | tar -xf - -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/onesell"
+          test -x install.sh
+          test ! -e .local
+          test ! -e .env
+      - name: Build, create a product in Chromium, order via the storefront API and repeat setup
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/onesell"
+          python3 -IB .github/ci.py install
+      - name: Restore without the original volumes and inspect the order in Chromium
+        shell: bash
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          cd "$RUNNER_TEMP/onesell"
+          python3 -IB .github/ci.py restore
+      - name: Rehearse update and rollback within the same release
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/onesell"
+          python3 -IB .github/ci.py update

@@ -1,0 +1,196 @@
+"""Exercise the local 1sell installation on an empty, disposable shop."""
+
+import argparse
+import base64
+import hashlib
+from http.client import HTTPSConnection
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+from urllib.parse import urlencode
+
+TESTS = Path(__file__).resolve().parent
+CERT = Path(".local/tls/server.crt")
+
+
+def require(ok, label):
+    if not ok:
+        raise SystemExit(label)
+
+
+def seller(action, state, owner):
+    # Core has no public port. Do not pass passwords as Docker CLI arguments.
+    proc = subprocess.run(
+        ["./install.sh", "compose", "exec", "-T", "core", "python", "-c",
+         (TESTS / "seller.py").read_text()],
+        input=json.dumps([owner, action, state]), text=True, capture_output=True, timeout=90,
+    )
+    require(proc.returncode == 0, "Core API probe failed inside Compose")
+    report = json.loads(proc.stdout)
+    if "failed" in report:
+        raise SystemExit(report["failed"])
+    return report["result"]
+
+
+def fetch(port, path, body=None, html=False):
+    context = ssl.create_default_context(cafile=str(CERT))
+    conn = HTTPSConnection("localhost", port, context=context, timeout=25)
+    try:
+        if body is None:
+            conn.request("GET", path)
+        else:
+            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        expected = (200,) if body is None else (200, 201)
+        require(response.status in expected, f"{path.split('?')[0]} HTTP {response.status}")
+        return response.read().decode() if html else json.load(response)
+    finally:
+        conn.close()
+
+
+def catalog(port, state):
+    product, = fetch(port, "/api/catalog/products")
+    require(product["id"] == state["product"] and product["title"] == "Sample mug " + state["sample"]
+            and product["min_price"]["amount"] == 125
+            and product["min_price"]["currency"] == "RUB", "public catalog entry")
+    offer, = fetch(port, "/api/catalog/offers?" + urlencode({"product_id": product["id"]}))
+    require(offer["sku"] == state["sample"] and offer["in_stock"]
+            and offer["price"]["currency"] == "RUB" and offer["price"]["amount"] == 125
+            and offer["available_quantity"] >= 2, "public stock and price")
+    return offer["id"]
+
+
+def place_order(port, state):
+    line = {"offer_id": state["offer"], "qty": 2}
+    cart = fetch(port, "/api/cart/items", line)
+    item, = cart["items"]
+    require(item["offer_id"] == line["offer_id"] and item["qty"] == 2, "guest cart")
+    order_id = "order-" + state["sample"]
+    order = fetch(port, "/api/orders", {"id": order_id, "channel": "web", "items": [line]})
+    require(order["id"] == order_id and order["status"] == "new"
+            and order["total"] == 250, "guest order")
+
+
+def browser(store, admin, state, owner, *, create=False):
+    from playwright.sync_api import sync_playwright
+
+    # Trust only the generated certificate's public key in this browser.
+    public = subprocess.check_output(["openssl", "x509", "-in", CERT, "-noout", "-pubkey"])
+    der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=public)
+    pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
+    errors = []
+    with sync_playwright() as pw:
+        chrome = pw.chromium.launch(args=[
+            "--ignore-certificate-errors-spki-list=" + pin,
+            "--host-resolver-rules=MAP localhost 127.0.0.1, MAP * ~NOTFOUND",
+            "--no-proxy-server",
+        ])
+        for port in ((admin,) if create else (store, admin)):
+            origin = f"https://localhost:{port}"
+            context = chrome.new_context(service_workers="block")
+            context.route("**/*", lambda route: route.continue_()
+                          if route.request.url.startswith(origin + "/") else route.abort())
+            page = context.new_page()
+            page.on("pageerror", lambda _: errors.append("js"))
+            require(page.goto(origin + "/").ok, "browser load")
+            title = "Sample mug " + state["sample"]
+            if port == admin:
+                form = page.locator("form").filter(has=page.locator('input[name="credential"][type="password"]'))
+                form.locator('input[name="email"]').fill(owner["email"])
+                form.locator('input[name="credential"]').fill(owner["password"])
+                form.locator('button[type="submit"]').click()
+                page.wait_for_url(origin + "/shops/default")
+                page.locator("#orders").wait_for()
+                require(page.locator('a[href="#hosting"], #hosting').count() == 0
+                        and "Тариф SaaS" not in page.locator("body").inner_text(),
+                        "unexpected SaaS plan in the local dashboard")
+                require("https://seller.1sell.ru/mcp" not in page.content(),
+                        "unexpected hosted MCP address")
+                if create:
+                    form = page.locator("#catalog form").filter(has=page.locator('input[name="sku"]'))
+                    form.locator("xpath=..").locator("summary").click()
+                    fields = {"external_id": state["sample"], "title": title,
+                              "sku": state["sample"], "price": "125", "stock": "10"}
+                    for name, value in fields.items():
+                        form.locator(f'input[name="{name}"]').fill(value)
+                    form.locator('button[type="submit"]').click()
+                else:
+                    page.locator("#orders summary").filter(has_text="order-" + state["sample"]).wait_for()
+                page.locator("#catalog th").filter(has_text=title).wait_for()
+            else:
+                page.locator("#catalog").get_by_text(title, exact=True).first.wait_for()
+            require(page.url.startswith(origin + "/") and not errors, "browser origin or JavaScript failure")
+            context.close()
+        chrome.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    for name in ("create", "verify", "mark"):
+        mode.add_argument("--" + name, action="store_const", const=name, dest="action")
+    parser.add_argument("--browser", action="store_true", help="use Playwright Chromium for UI checks")
+    args = parser.parse_args()
+    action = args.action
+    if args.browser and action == "mark":
+        parser.error("--browser is for --create and --verify")
+    tmp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(not tmp.is_relative_to(Path.cwd()) and not tmp.is_relative_to(TESTS.parent),
+            "Set RUNNER_TEMP to a private directory outside the installation and checkout")
+    state_path = tmp / "1sell-smoke.json"
+    settings = json.loads(Path(".local/state.json").read_bytes())
+    require(settings["BIND_ADDRESS"] == "127.0.0.1" and settings["TLS_MODE"] == "local"
+            and settings["STORE_HOST"] == settings["SELLER_HOST"] == "localhost",
+            "only test a disposable loopback installation with generated TLS")
+    store = int(settings["STORE_PORT"])
+    admin = int(settings["SELLER_PORT"])
+    require(store != admin and all(0 < port < 65536 for port in (store, admin)), "invalid ports")
+    owner_path = Path(".local/owner.json")
+    require(not owner_path.is_symlink() and owner_path.stat().st_mode & 0o077 == 0,
+            "owner file must be private")
+    owner = json.loads(owner_path.read_text())
+    require(owner["email"] == "owner@example.com" and owner["password"],
+            "only use the disposable installation with the default synthetic owner")
+    require('name="credential"' in fetch(admin, "/", html=True), "seller sign-in screen")
+    require('id="catalog"' in fetch(store, "/", html=True), "storefront home")
+    if action == "create":
+        require(not state_path.exists() and not state_path.is_symlink(), "use a fresh RUNNER_TEMP")
+        state = {"sample": secrets.token_hex(8)}
+        if args.browser:
+            seller("empty", state, owner)
+            browser(store, admin, state, owner, create=True)
+            state["product"] = seller("inspect", state, owner)
+        else:
+            state["product"] = seller("create", state, owner)
+        state["offer"] = catalog(store, state)
+        place_order(store, state)
+        state["created"] = seller("verify", state, owner)
+        with os.fdopen(os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+            json.dump(state, file)
+    else:
+        require(not state_path.is_symlink() and state_path.stat().st_mode & 0o077 == 0,
+                "smoke state must be private")
+        state = json.loads(state_path.read_text())
+        require(set(state) == {"sample", "product", "offer", "created"}
+                and all(isinstance(value, str) and value for value in state.values())
+                and re.fullmatch("[0-9a-f]{16}", state["sample"]), "invalid smoke state")
+        require(catalog(store, state) == state["offer"], "public offer identity")
+        require(seller(action, state, owner) == state["created"], "original seller order")
+    if args.browser:
+        browser(store, admin, state, owner)
+        print("PASS: browser")
+    print(f"PASS: {action}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        # Avoid dumping request bodies, response text or Playwright locator logs.
+        print(f"Smoke check failed ({type(error).__name__})", file=sys.stderr)
+        sys.exit(1)

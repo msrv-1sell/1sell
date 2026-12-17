@@ -1,0 +1,605 @@
+"""Install a private 1sell instance from independently verified public sources."""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+HOME = ROOT / ".local"
+STATE = HOME / "state.json"
+OWNER = HOME / "owner.json"
+TLS = HOME / "tls"
+LOCK = ROOT / "versions.json"
+COMPONENTS = ("1sell-core", "1sell-admin", "1sell-storefront")
+SERVICES = ("postgres", "redis", "core", "worker", "beat", "storefront", "seller", "ingress")
+FILES = ("state.json", "owner.json", "server.crt", "server.key", "versions.json",
+         "database.dump", "media.tar", "redis.tar")
+KEYS = ("PG_PASSWORD", "MIGRATION_PASSWORD", "RUNTIME_PASSWORD", "REDIS_PASSWORD",
+        "CURSOR_SECRET", "QUOTE_SECRET", "WEBHOOK_SECRET")
+
+
+class Failure(Exception):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise Failure(message)
+
+
+def info(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def directory(path):
+    path.mkdir(exist_ok=True, mode=0o700)
+    require(not path.is_symlink() and path.is_dir()
+            and path.stat().st_uid == os.getuid() and path.stat().st_mode & 0o077 == 0,
+            f"Use an owner-only directory (0700) for {path.name}.")
+    return path
+
+
+def private(path):
+    require(not path.is_symlink() and path.is_file() and path.stat().st_uid == os.getuid()
+            and path.stat().st_mode & 0o077 == 0, f"Missing or unsafe private file: {path.name}.")
+    return path
+
+
+def write(path, data):
+    if isinstance(data, dict):
+        data = (json.dumps(data, sort_keys=True, indent=2) + "\n").encode()
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def sources():
+    lock = json.loads(LOCK.read_bytes())
+    require(set(lock["components"]) == set(COMPONENTS), "Unexpected source list.")
+    cache = directory(HOME / "cache")
+    result = {}
+    for name in COMPONENTS:
+        item = lock["components"][name]
+        sha = item["commit"]
+        require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid component commit.")
+        archive = cache / f"{name}-{sha}.tar.gz"
+        if not archive.exists():
+            url = f"https://codeload.github.com/msrv-1sell/{name}/tar.gz/{sha}"
+            with urllib.request.urlopen(url, timeout=90) as response:
+                require(response.geturl() == url, "Unexpected source redirect.")
+                data = response.read(64 * 1024 * 1024)
+            require(hashlib.sha256(data).hexdigest() == item["sha256"],
+                    f"Download checksum failed for {name}.")
+            write(archive, data)
+        require(digest(private(archive)) == item["sha256"],
+                f"Bad cached archive for {name}. Remove the damaged file and retry.")
+        info(f"Verified {name} {sha}")
+        result[name] = (archive, f"{name}-{sha}")
+    return result
+
+
+def unpack(archive, prefix, context):
+    # No links, devices, parent traversals or local checkout files in the build.
+    with tarfile.open(archive, "r:gz") as src:
+        for member in src:
+            path = Path(member.name)
+            require(path.parts and path.parts[0] == prefix and ".." not in path.parts
+                    and (member.isdir() or member.isfile()), "Unsafe source member.")
+            if member.isdir():
+                continue
+            target = context.joinpath(*path.parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as out:
+                shutil.copyfileobj(src.extractfile(member), out)
+            target.chmod(0o755 if member.mode & 0o111 else 0o644)
+
+
+def validate(cfg):
+    require(set(cfg) == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
+            "STORE_HOST", "SELLER_HOST", "BUILD_ID", "DATA_ID", "PROVIDER_KEY"}
+            and cfg["TLS_MODE"] in ("local", "provided"), "Unexpected settings.")
+
+    require(re.fullmatch("[a-z0-9][a-z0-9_-]{0,38}", cfg["PROJECT"]), "Invalid COMPOSE_PROJECT_NAME.")
+    for key in ("DATA_ID", "BUILD_ID"):
+        require(re.fullmatch("[0-9a-f]{16}", cfg[key]), "Invalid local instance ID.")
+    for key in KEYS:
+        require(re.fullmatch("[a-f0-9]{64}", cfg[key]), "Invalid service credentials.")
+    require(re.fullmatch("[a-zA-Z0-9_-]{43}", cfg["PROVIDER_KEY"]), "Invalid provider key.")
+    bind = ipaddress.IPv4Address(cfg["BIND_ADDRESS"])
+    require(cfg["STORE_PORT"] != cfg["SELLER_PORT"], "Use different published ports.")
+    for site in ("STORE", "SELLER"):
+        port, host = cfg[site + "_PORT"], cfg[site + "_HOST"]
+        require(re.fullmatch("[1-9][0-9]{0,4}", port) and int(port) <= 65535, "Invalid port.")
+        require(len(host) <= 253 and all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in host.split(".")), "Invalid site name. Use lowercase DNS names.")
+        if not bind.is_loopback or host != "localhost":
+            require("." in host and not host.split(".")[-1].isdigit()
+                    and cfg["STORE_HOST"] != cfg["SELLER_HOST"] and cfg["TLS_MODE"] == "provided",
+                    "Provide distinct DNS names and a certificate for both sites.")
+    return cfg
+
+
+def initial():
+    cfg = {key: secrets.token_hex(32) for key in KEYS}
+    cfg.update(PROJECT=os.getenv("COMPOSE_PROJECT_NAME", "onesell-" + secrets.token_hex(4)),
+               DATA_ID=secrets.token_hex(8), BUILD_ID=secrets.token_hex(8),
+               PROVIDER_KEY=secrets.token_urlsafe(32),
+               STORE_HOST=os.getenv("STORE_HOST", "localhost"),
+               SELLER_HOST=os.getenv("SELLER_HOST", "localhost"),
+               STORE_PORT=os.getenv("STORE_PORT", "8443"), SELLER_PORT=os.getenv("SELLER_PORT", "9443"),
+               BIND_ADDRESS=os.getenv("BIND_ADDRESS", "127.0.0.1"),
+               TLS_MODE="provided" if os.getenv("TLS_CERT_FILE") or os.getenv("TLS_KEY_FILE") else "local")
+    return validate(cfg)
+
+
+def tls_context(cfg, folder=TLS):
+    cert, key = private(folder / "server.crt"), private(folder / "server.key")
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(cert, key, password=b"")
+    client = ssl.create_default_context(cafile=str(cert) if cfg["TLS_MODE"] == "local" else None)
+    # Real SNI, chain, hostname and date validation before publishing any port.
+    for host in (cfg["STORE_HOST"], cfg["SELLER_HOST"]):
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        a = client.wrap_bio(incoming, outgoing, server_hostname=host)
+        b = server.wrap_bio(outgoing, incoming, server_side=True)
+        for _ in range(8):
+            try:
+                a.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                with contextlib.suppress(ssl.SSLWantReadError):
+                    b.do_handshake()
+        else:
+            raise Failure("TLS handshake failed.")
+    return client
+
+
+def configure_tls(cfg, folder):
+    directory(folder)
+    if cfg["TLS_MODE"] == "provided":
+        for env, name in (("TLS_CERT_FILE", "server.crt"), ("TLS_KEY_FILE", "server.key")):
+            require(os.getenv(env), "Set TLS_CERT_FILE and TLS_KEY_FILE together.")
+            write(folder / name, Path(os.environ[env]).read_bytes())
+    else:
+        subprocess.run(["openssl", "req", "-newkey", "rsa:3072", "-x509", "-nodes", "-days", "90",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+                        "-keyout", folder / "server.key", "-out", folder / "server.crt"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    tls_context(cfg, folder)
+
+
+def release(cfg):
+    return HOME / "releases" / cfg["BUILD_ID"]
+
+
+def docker(*args, env=None, data=None, out=None, capture=False, interactive=False):
+    """Keep deployment logs local. Never forward a dump, config or password to stderr."""
+    if interactive:
+        return subprocess.run(["docker", *args], env=env, check=False).returncode
+    result = subprocess.run(["docker", *args], env=env,
+                            stdin=data if data is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE if capture else out or subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    require(result.returncode == 0, "Docker operation failed. Check the last stage and service status locally.")
+    if capture:
+        return result.stdout.decode().strip()
+
+
+def compose(cfg, *args, **kwargs):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env.update(cfg, COMPOSE_PARALLEL_LIMIT="1")
+    return docker("compose", "--env-file", "/dev/null", "-p", cfg["PROJECT"],
+                  "-f", release(cfg) / "compose.yaml", *args, env=env, **kwargs)
+
+
+def empty_project(cfg):
+    for kind in (("ps", "-aq"), ("volume", "ls", "-q"), ("network", "ls", "-q")):
+        existing = docker(*kind, "--filter", "label=com.docker.compose.project=" + cfg["PROJECT"],
+                          capture=True)
+        require(not existing, "Compose project already exists. Use a separate COMPOSE_PROJECT_NAME.")
+
+
+def volumes(cfg):
+    known = set(docker("volume", "ls", "--format", "{{.Name}}", capture=True).splitlines())
+    names = {f"{cfg['PROJECT']}_{cfg['DATA_ID']}_{v}" for v in ("postgres", "media", "redis")}
+    return len(names & known)
+
+
+def prepare(cfg, build=True):
+    directory(HOME / "releases")
+    target = directory(release(cfg))
+    for name in ("compose.yaml", "versions.json"):
+        write(target / name, (ROOT / name).read_bytes())
+    nginx = (ROOT / "deploy/nginx.conf").read_text()
+    nginx = nginx.replace("__STORE_HOST__", cfg["STORE_HOST"]).replace("__SELLER_HOST__", cfg["SELLER_HOST"])
+    write(target / "nginx.conf", nginx.encode())
+    for name, (archive, prefix) in sources().items():
+        context = directory(target / name)
+        unpack(archive, prefix, context)
+        if name == "1sell-core":
+            bootstrap = directory(context / "bootstrap")
+            write(bootstrap / "owner.py", (ROOT / "bootstrap/owner.py").read_bytes())
+        dockerfile = "Dockerfile.core" if name == "1sell-core" else "Dockerfile.next"
+        write(context / "Dockerfile", (ROOT / "deploy" / dockerfile).read_bytes())
+    info("Checking the Compose model.")
+    compose(cfg, "config", "--quiet")
+    if not build:
+        return
+    for service in ("core", "seller", "storefront"):
+        info(f"Building {service}.")
+        compose(cfg, "build", service)
+    info("Checking dependencies.")
+    compose(cfg, "pull", "--policy", "missing", "postgres", "redis", "ingress")
+
+
+def archive_command(cfg, volume, mode, stream):
+    service, path = ("core", "/data/media") if volume == "media" else ("redis", "/data")
+    args = ["run", "--rm", "--no-deps", "-T", "--user", "0:0", "--entrypoint", "tar", service,
+            "-C", path, "-" + mode + "f", "-"]
+    if mode == "c":
+        compose(cfg, *args, ".", out=stream)
+    else:
+        compose(cfg, *args, data=stream)
+
+
+def database(cfg, command, **kwargs):
+    return compose(cfg, "exec", "-T", "postgres", *command, **kwargs)
+
+
+def sql(cfg, query):
+    return database(cfg, ["psql", "-XAt", "-U", "postgres", "-d", "onesell",
+                          "-v", "ON_ERROR_STOP=1", "-c", query], capture=True)
+
+
+def migrate(cfg, copy=None):
+    info("Starting PostgreSQL and creating separate database roles.")
+    require(volumes(cfg) == 0, "Expected fresh data volumes.")
+    compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "postgres")
+    with (ROOT / "deploy/roles.sql").open("rb") as roles:
+        database(cfg, ["psql", "-X", "-U", "postgres", "-d", "onesell",
+                       "-v", "ON_ERROR_STOP=1"], data=roles)
+    if copy:
+        info("Restoring the database, media and queue into new volumes.")
+        with (copy / "database.dump").open("rb") as dump:
+            database(cfg, ["pg_restore", "--exit-on-error", "--single-transaction",
+                           "-U", "postgres", "-d", "onesell"], data=dump)
+        for volume in ("redis", "media"):
+            with (copy / (volume + ".tar")).open("rb") as src:
+                archive_command(cfg, volume, "x", src)
+    compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "redis")
+    info("Applying Core migrations.")
+    compose(cfg, "run", "--rm", "--no-deps", "-T", "migrate")
+    version = sql(cfg, "SELECT version_num FROM alembic_version ORDER BY version_num")
+    require(version, "Migration did not set a schema revision.")
+    write(release(cfg) / "schema", version.encode())
+    if not copy:
+        info("Creating the first shop owner.")
+        with private(OWNER).open("rb") as src:
+            compose(cfg, "run", "--rm", "--no-deps", "-T", "core",
+                    "python", "-m", "bootstrap.owner", data=src)
+
+
+def check_https(cfg):
+    ctx = tls_context(cfg)
+    ip = cfg["BIND_ADDRESS"]
+    for site, path in (("STORE", "/api/catalog/products"), ("SELLER", "/")):
+        host, port = cfg[site + "_HOST"], int(cfg[site + "_PORT"])
+        for _ in range(20):
+            try:
+                with socket.create_connection(("127.0.0.1" if ip == "0.0.0.0" else ip, port), 5) as conn:
+                    with ctx.wrap_socket(conn, server_hostname=host) as stream:
+                        stream.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode())
+                        if stream.recv(128).startswith(b"HTTP/1.1 200 "):
+                            break
+            except OSError:
+                pass
+            time.sleep(1)
+        else:
+            raise Failure(f"{site} did not pass HTTPS verification.")
+
+
+def start(cfg, refresh=True):
+    info("Starting services and verifying HTTPS.")
+    tls_context(cfg)
+    # A recreated frontend can receive a different IP. Always refresh nginx upstreams.
+    compose(cfg, "up", "-d", "--no-build", "--wait", "--wait-timeout", "240", *SERVICES[:-1])
+    compose(cfg, "up", "-d", "--no-deps", *(["--force-recreate"] if refresh else []), "ingress")
+    check_https(cfg)
+    running = compose(cfg, "ps", "--status", "running", "--services", capture=True)
+    require(set(SERVICES) <= set(running.splitlines()), "Some services did not start.")
+
+
+def verify(copy):
+    require(copy.is_dir() and not copy.is_symlink() and copy.stat().st_mode & 0o077 == 0,
+            "The backup must be a private directory.")
+    require({p.name for p in copy.iterdir()} == set(FILES) | {"SHA256SUMS"}, "Unexpected backup contents.")
+    manifest = "".join(f"{digest(private(copy / name))}  {name}\n" for name in FILES)
+    require(private(copy / "SHA256SUMS").read_text() == manifest, "Backup checksum mismatch.")
+    with (copy / "database.dump").open("rb") as db:
+        require(db.read(5) == b"PGDMP", "Invalid PostgreSQL archive.")
+    for volume in ("media", "redis"):
+        file = copy / (volume + ".tar")
+        with tarfile.open(file, "r:") as archive:
+            members = archive.getmembers()
+            require(members and all((m.isfile() or m.isdir()) and not Path(m.name).is_absolute()
+                    and ".." not in Path(m.name).parts for m in members), "Unsafe volume archive.")
+            if volume == "redis":
+                require(any(m.name.endswith(".manifest") for m in members), "Missing Redis AOF manifest.")
+    info("Backup file set and SHA-256 checksums verified.")
+    return validate(json.loads((copy / "state.json").read_bytes()))
+
+
+def snapshot(cfg):
+    require(volumes(cfg) == 3, "Missing volumes. Restore a verified backup before continuing.")
+    base = directory(HOME / "backups")
+    target = directory(base / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4)))
+    info("Quiescing writers. Do not interrupt the backup.")
+    compose(cfg, "stop", "ingress", "beat")
+    compose(cfg, "stop", "storefront", "seller")
+    compose(cfg, "stop", "core", "worker")
+    compose(cfg, "stop", "redis")
+    for name, path in (("owner.json", OWNER), ("state.json", STATE),
+                       ("server.crt", TLS / "server.crt"), ("server.key", TLS / "server.key"),
+                       ("versions.json", release(cfg) / "versions.json")):
+        write(target / name, private(path).read_bytes())
+    with (target / "database.dump").open("xb") as out:
+        database(cfg, ["pg_dump", "--format=custom", "-U", "postgres", "onesell"], out=out)
+    with (target / "database.dump").open("rb") as src:
+        database(cfg, ["pg_restore", "--file=-"], data=src)
+    for volume in ("media", "redis"):
+        with (target / (volume + ".tar")).open("xb") as out:
+            archive_command(cfg, volume, "c", out)
+    manifest = "".join(f"{digest(target / name)}  {name}\n" for name in FILES)
+    write(target / "SHA256SUMS", manifest.encode())
+    verify(target)
+    return target
+
+
+def active():
+    cfg = validate(json.loads(private(STATE).read_bytes()))
+    project = os.getenv("COMPOSE_PROJECT_NAME", cfg["PROJECT"])
+    require(cfg["PROJECT"] == project, "This installation belongs to a different Compose project.")
+    return cfg
+
+
+def new_owner():
+    email = os.getenv("OWNER_EMAIL", "owner@example.com")
+    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}", email)
+            and len(email) <= 254, "Set a valid OWNER_EMAIL.")
+    return {"email": email, "password": secrets.token_urlsafe(36)}
+
+
+def copy_settings(copy, replacement=None):
+    directory(TLS)
+    write(OWNER, private(copy / "owner.json").read_bytes())
+    for name in ("server.crt", "server.key"):
+        write(TLS / name, private((replacement or copy) / name).read_bytes())
+
+
+def deploy(action, old, copy=None, replacement=None):
+    """Prepare before downtime. Every replacement uses new, distinct volumes."""
+    previous = HOME / "previous.json"
+    if copy:
+        cfg = verify(copy)
+        if replacement:
+            configure_tls(cfg, replacement)
+        else:
+            tls_context(cfg, copy)
+        require((copy / "versions.json").read_bytes() == LOCK.read_bytes(),
+                "Restore from the matching installer release first.")
+        require(not old or cfg["PROJECT"] == old["PROJECT"], "Different backup project.")
+        if not old:
+            cfg["PROJECT"] = os.getenv("COMPOSE_PROJECT_NAME", cfg["PROJECT"])
+            validate(cfg)
+            require(cfg["BIND_ADDRESS"] == os.getenv("BIND_ADDRESS", "127.0.0.1"),
+                    "Explicitly set BIND_ADDRESS to accept the original published interfaces.")
+    elif old:
+        cfg = dict(old)
+        tls_context(old)
+    else:
+        cfg = initial()
+
+    if not old:
+        empty_project(cfg)
+        if not copy:
+            require(not OWNER.exists() and not TLS.exists(), "Found unpaired local files. Recover before installing.")
+            owner = new_owner()
+            # Stage credentials so even an interrupted download leaves no partial identity.
+            require(replacement, "Missing first-install staging directory.")
+            configure_tls(cfg, replacement)
+    if action == "rollback":
+        prior = validate(json.loads(private(previous).read_bytes()))
+        require(prior["PROJECT"] == cfg["PROJECT"], "Different rollback project.")
+        cfg["BUILD_ID"] = prior["BUILD_ID"]
+        schema = private(release(cfg) / "schema").read_text()
+        require(schema == sql(old, "SELECT version_num FROM alembic_version ORDER BY version_num"),
+                "Schema changed. Reconcile new orders and restore the pre-update backup separately.")
+        for component in ("core", "storefront", "seller"):
+            docker("image", "inspect", f"{cfg['PROJECT']}-{component}:{cfg['BUILD_ID']}")
+    else:
+        cfg["BUILD_ID"] = secrets.token_hex(8)
+        prepare(cfg)
+        if not old and not copy:
+            directory(TLS)
+            for name in ("server.crt", "server.key"):
+                write(TLS / name, (replacement / name).read_bytes())
+            write(OWNER, owner)
+    cfg["DATA_ID"] = secrets.token_hex(8)
+    exists = volumes(old) if old else 0
+    require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
+    safety = None
+    switched = False
+    try:
+        if exists:
+            safety = snapshot(old)
+            info(f"Pre-change backup: .local/backups/{safety.name}")
+            # Remove stopped containers, never their volumes. Enforce fresh mounts.
+            compose(old, "down")
+        if copy:
+            copy_settings(copy, replacement)
+        switched = True
+        migrate(cfg, copy or safety)
+        start(cfg)
+        if exists and not copy:
+            write(previous, old)
+        elif previous.exists():
+            previous.unlink()
+        write(STATE, cfg)
+    except BaseException:
+        if switched:
+            info("Activation failed. Stopping the candidate; previous volumes are retained.")
+            compose(cfg, "down")
+        if exists:
+            info("Restarting the previous installation.")
+            if safety and copy:
+                copy_settings(safety)
+            start(old)
+        raise
+    return cfg
+
+
+def rotate(cfg):
+    pending = HOME / "owner.pending"
+    if not pending.exists():
+        owner = json.loads(private(OWNER).read_bytes())
+        owner["password"] = secrets.token_urlsafe(36)
+        write(pending, owner)
+    with private(pending).open("rb") as src:
+        compose(cfg, "exec", "-T", "core", "python", "-m", "bootstrap.owner", "rotate", data=src)
+    os.replace(pending, OWNER)
+    info("Password rotated. Store the new credential from .local/owner.json securely.")
+
+
+def renew(cfg):
+    with tempfile.TemporaryDirectory(dir=HOME) as temp:
+        folder = Path(temp)
+        configure_tls(cfg, folder)
+        names = ("server.crt", "server.key")
+        old = {name: private(TLS / name).read_bytes() for name in names}
+        try:
+            for name in names:
+                write(TLS / name, (folder / name).read_bytes())
+            compose(cfg, "exec", "-T", "ingress", "nginx", "-t")
+            compose(cfg, "exec", "-T", "ingress", "nginx", "-s", "reload")
+            check_https(cfg)
+        except BaseException:
+            for name in names:
+                write(TLS / name, old[name])
+            compose(cfg, "exec", "-T", "ingress", "nginx", "-s", "reload")
+            raise
+    info("TLS certificate renewed. Refresh local trust if you use the private test certificate.")
+
+
+def check_config():
+    global HOME
+    with tempfile.TemporaryDirectory(dir=HOME) as temp:
+        original = HOME
+        try:
+            HOME = Path(temp)
+            cfg = initial()
+            configure_tls(cfg, HOME / "tls")
+            prepare(cfg, build=False)
+            model = json.loads(compose(cfg, "config", "--format", "json", capture=True))
+            require({key for key, service in model["services"].items() if service.get("ports")} == {"ingress"},
+                    "Only ingress may publish ports.")
+            info("Configuration and certificate checks passed. No services started.")
+        finally:
+            HOME = original
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action")
+    for mode in ("install", "verify-sources", "check-config", "backup", "rotate-password", "renew-tls", "update"):
+        sub.add_parser(mode)
+    for mode in ("restore", "rollback"):
+        command = sub.add_parser(mode)
+        if mode == "restore":
+            command.add_argument("path", type=Path)
+            command.add_argument("--renew-tls", action="store_true")
+        command.add_argument("--confirm", action="store_true", required=True)
+    sub.add_parser("verify-backup").add_argument("path", type=Path)
+    sub.add_parser("compose").add_argument("args", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    action = args.action or "install"
+    directory(HOME)
+    with open(HOME / "install.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if action == "verify-sources":
+            sources()
+            return
+        if action == "check-config":
+            check_config()
+            return
+        if action == "verify-backup":
+            verify(args.path)
+            return
+        cfg = active() if STATE.exists() else None
+        if action == "compose" and cfg:
+            return compose(cfg, *args.args, interactive=True)
+        require(cfg or action in ("install", "restore"), "Run ./install.sh or restore a backup first.")
+        require(action == "rotate-password" or not (HOME / "owner.pending").exists(),
+                "Finish the interrupted password rotation before continuing.")
+        if action == "backup":
+            require(volumes(cfg) == 3, "Missing volumes. Restore a verified backup before continuing.")
+            try:
+                path = snapshot(cfg)
+            finally:
+                start(cfg)
+            print(path)
+            return
+        if action == "rotate-password":
+            return rotate(cfg)
+        if action == "renew-tls":
+            return renew(cfg)
+        if action == "install" and cfg:
+            require(volumes(cfg) == 3, "Missing data. Restore a verified backup before continuing.")
+            require((release(cfg) / "versions.json").read_bytes() == LOCK.read_bytes(),
+                    "Release changed. Use ./install.sh update.")
+            start(cfg, refresh=False)
+        else:
+            with tempfile.TemporaryDirectory(dir=HOME) as temp:
+                renew_cert = (action == "install" and not cfg) or getattr(args, "renew_tls", False)
+                cfg = deploy(action, cfg, getattr(args, "path", None), Path(temp) if renew_cert else None)
+        info(f"Storefront https://{cfg['STORE_HOST']}:{cfg['STORE_PORT']}/")
+        info(f"Dashboard https://{cfg['SELLER_HOST']}:{cfg['SELLER_PORT']}/")
+        info("Protect the owner credentials in .local/owner.json.")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        require(sys.version_info >= (3, 11), "Python 3.11 or later is required.")
+        sys.exit(main())
+    except Failure as exc:
+        info(str(exc))
+    except BlockingIOError:
+        info("Another operation is in progress.")
+    except ssl.SSLError:
+        info("TLS verification failed. Check the names, trust chain, expiry and private key.")
+    except Exception as exc:
+        info(f"Operation failed ({type(exc).__name__}). Check local files, network access and Docker.")
+    sys.exit(1)

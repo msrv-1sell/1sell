@@ -1,0 +1,26 @@
+# Installation state, downloads, logs, certificates and recovery archives
+/.local/
+.env
+.env.*
+!.env.example
+*.pem
+*.crt
+*.key
+*.p12
+*.pfx
+*.dump
+*.sql.gz
+*.tar.gz
+*.log
+owner.json
+
+# Local test environments and editor files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+playwright-report/
+test-results/
+.DS_Store
+.idea/
+.vscode/
