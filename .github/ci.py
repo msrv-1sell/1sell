@@ -126,7 +126,19 @@ def storefront_mounts(enabled):
           "STOREFRONT_RUNTIME_MOUNTS")
 
 
+def storefront_import_as_operator():
+    state = json.loads(Path(".local/state.json").read_bytes())
+    build = state["BUILD_ID"]
+    check(state["PROJECT"] == PROJECT and re.fullmatch("[a-f0-9]{16}", build), "ACTIVE_PROJECT")
+    check(os.getuid() not in (0, 10001), "DISTINCT_OPERATOR_UID")
+    run("ENTITLEMENT_MODULE_AS_OPERATOR", "docker", "run", "--rm", "--network", "none", "--pull", "never",
+        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "python",
+        f"{PROJECT}-core:{build}", "-B", "-c", "import src.core.services.storefront_entitlements")
+
+
 def entitlements():
+    storefront_import_as_operator()
     run("STOREFRONT_ENTITLEMENT", *TEMPLATE, "backup")
     storefront_mounts(enabled=True)
 
@@ -211,6 +223,7 @@ def upgrade():
         images = running_build(manifest)
         if action == "update":
             check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
+            storefront_import_as_operator()
             run("CANDIDATE_STOREFRONT_ENTITLEMENT", *TEMPLATE, "exercise")
             storefront_mounts(enabled=True)
         else:

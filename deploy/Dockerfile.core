@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 COPY requirements.txt .
 RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt && pip check
 COPY --chown=10001:10001 src/ src/
+# The offline template command reads the public modules as the installation owner's UID.
+RUN chmod -R a+rX /app/src
 COPY --chown=10001:10001 alembic/ alembic/
 COPY --chown=10001:10001 alembic.ini .
 COPY --chown=10001:10001 bootstrap/ bootstrap/
