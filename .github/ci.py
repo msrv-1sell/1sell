@@ -72,9 +72,11 @@ def run(code, *command):
     print(f"RUN {code}", flush=True)
     proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
     for line in proc.stderr.splitlines():
+        if line in {b"ORDER_RESPONSE_LOST", b"ORDER_REPLAY_MATCHED", b"SELLER_NEW_PRODUCT", b"SELLER_ORDER_DETAIL"}:
+            print(f"CHECK {line.decode('ascii')}", flush=True)
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
-        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(PROFILES|FILTERS|GALLERY|VERIFIED)", line):
+        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|GALLERY|VERIFIED)", line):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
                          rb"RESUME_AFTER_RESTORE|VERIFY_ROLLBACK)", line) or line in TEMPLATE_FAILURES):
@@ -202,7 +204,7 @@ def running_build(manifest):
     return images
 
 
-def protected_rollback(manifest, smoke):
+def protected_rollback(manifest, smoke, previous_images, previous_manifest, *, same_schema):
     """Run only on this workflow's disposable project, after a successful clean rollback."""
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     run("REPEAT_UPGRADE", INSTALL, "update")
@@ -219,15 +221,50 @@ def protected_rollback(manifest, smoke):
             (id, tenant_id, plan, sequence, evidence_sha256, signer_sha256, claims)
         VALUES (gen_random_uuid(), 'fixture-other', 'pro', 1, repeat('a',64), repeat('b',64), '{}');
     """)
-    for action, args in (("rollback", []), ("restore", [copy])):
+    run("SETTLEMENT_FIXTURE", *psql, """
+        WITH invoice AS (
+            INSERT INTO hosting_invoices (id, tenant_id, external_number, plan, amount_kopecks, period_start, period_end)
+            VALUES (gen_random_uuid(), 'fixture-other', 'synthetic', 'pro', 100, now(), now() + interval '30 days')
+            RETURNING id, tenant_id
+        )
+        INSERT INTO hosting_invoice_settlements
+            (id, tenant_id, invoice_id, operation, bank_operation_id, amount_kopecks, booked_at, evidence_sha256, signer_sha256)
+        SELECT gen_random_uuid(), tenant_id, id, 'receipt', 'fixture-transaction', 100, now(),
+               repeat('c', 64), repeat('d', 64) FROM invoice;
+    """)
+
+    def journal():
+        rows = run("JOURNAL", *psql, """
+            SET LOCAL timezone = 'UTC';
+            SELECT to_jsonb(v) FROM hosting_legal_verifications v WHERE tenant_id='fixture-other'
+            UNION ALL
+            SELECT to_jsonb(s) FROM hosting_invoice_settlements s WHERE tenant_id='fixture-other'
+            ORDER BY 1;
+        """).splitlines()
+        check(len(rows) == 2, "BOTH_EVIDENCE_TABLES")
+        return rows
+
+    evidence = journal()
+    guarded = [("restore", [copy])]
+    if not same_schema:
+        guarded.append(("rollback", []))
+    for action, args in guarded:
         result = subprocess.run([INSTALL, action, *args, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
         check(result.returncode == 1 and b"Cannot replace hosting evidence." in result.stderr
               and b"Quiescing writers." not in result.stderr, action.upper() + "_DENIED")
         check(Path(".local/state.json").read_bytes() == state and volumes() == storage
               and running_build(manifest) == baseline, action.upper() + "_UNCHANGED")
-    check(run("EVIDENCE", *psql, """
-        SELECT count(*) FROM hosting_legal_verifications WHERE tenant_id='fixture-other';
-    """).strip() == b"1", "EVIDENCE_RETAINED")
+    check(journal() == evidence, "EVIDENCE_RETAINED")
+    if same_schema:
+        run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm")
+        check(running_build(previous_manifest) == previous_images, "PREVIOUS_IMAGES_WITH_EVIDENCE")
+        check(journal() == evidence, "ROLLBACK_EVIDENCE_RETAINED")
+        run("ORDER_AFTER_PROTECTED_ROLLBACK", sys.executable, "-IB", smoke, "--verify")
+        media("MEDIA_AFTER_PROTECTED_ROLLBACK")
+        run("REVOCATION_AFTER_PROTECTED_ROLLBACK", *TEMPLATE, "rollback")
+        run("REAPPLY_WITH_EVIDENCE", INSTALL, "update")
+        running_build(manifest)
+        check(journal() == evidence, "UPDATE_EVIDENCE_RETAINED")
     run("PROTECTED_ORDER", sys.executable, "-IB", smoke, "--verify")
     media("PROTECTED_MEDIA")
     run("PROTECTED_REVOCATION", *TEMPLATE, "rollback")
@@ -242,7 +279,7 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] == "0.1.45-rc.1" and new["release"] != old["release"], "ROLLBACK_BASE")
+    check(old["release"] in {"0.1.45-rc.1", "0.1.45-rc.2"} and new["release"] != old["release"], "ROLLBACK_BASE")
     changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
     check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
     run("INSTALL_PREVIOUS", INSTALL)
@@ -272,7 +309,8 @@ def upgrade():
         media(action.upper() + "_MEDIA")
         run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
             original / "tests/smoke.py", "--verify")
-    protected_rollback(after, original / "tests/smoke.py")
+    protected_rollback(after, original / "tests/smoke.py", baseline, before,
+                       same_schema=old["release"] == "0.1.45-rc.2")
 
 
 if __name__ == "__main__":

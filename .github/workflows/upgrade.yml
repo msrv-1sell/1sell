@@ -3,10 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       previous_commit:
-        description: Full SHA of the previous candidate (v0.1.45-rc.1)
+        description: Previous release commit (rc.2 or rc.1)
         required: true
-        type: string
-        default: abe5266a800a6dee804d6aade8c3800d39b13a2e
+        type: choice
+        options:
+          - a09db111f8b7ab7a970fd389fbcdb680470e0131
+          - abe5266a800a6dee804d6aade8c3800d39b13a2e
+        default: a09db111f8b7ab7a970fd389fbcdb680470e0131
 
 permissions:
   contents: read

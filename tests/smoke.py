@@ -78,7 +78,7 @@ def place_order(port, state):
 
 
 def checkout(page, title):
-    """Use only the visible guest flow. Observe the app's requests without replaying them."""
+    """Lose one acknowledged response and let the guest retry through the same form."""
     orders = []
     clears = []
     failures = []
@@ -118,11 +118,36 @@ def checkout(page, title):
                          ("Индекс", "000000"), ("Страна", "RU")):
         page.get_by_placeholder(field, exact=True).fill(value)
 
-    with page.expect_response(lambda r: r.request.method == "POST"
-                              and urlsplit(r.url).path == "/api/orders") as placed:
-        page.get_by_role("button", name="Создать заказ", exact=True).click()
-    require(placed.value.status == 201, "guest order submission")
-    order = placed.value.json()
+    # Simulate the app losing one response after the real HTTPS request
+    # succeeded. The retry must come from the original form, not the test.
+    page.evaluate("""() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original.apply(window, args);
+        if (response.status === 201 && new URL(response.url).pathname === '/api/orders') {
+          window.fetch = original;
+          throw new TypeError('Failed to fetch');
+        }
+        return response;
+      };
+    }""")
+
+    def submit_order():
+        with page.expect_response(lambda r: r.request.method == "POST"
+                                  and urlsplit(r.url).path == "/api/orders") as placed:
+            page.get_by_role("button", name="Создать заказ", exact=True).press("Enter")
+        require(placed.value.status == 201, "guest order submission")
+        return placed.value
+
+    first = submit_order()
+    page.locator('.checkout [role="alert"]').wait_for()
+    require(orders == [201] and not clears, "guest order before retry")
+    print("ORDER_RESPONSE_LOST", file=sys.stderr, flush=True)
+    second = submit_order()
+    order = second.json()
+    require(first.request.post_data == second.request.post_data and first.json()["id"] == order["id"],
+            "guest order retry identity")
+    print("ORDER_REPLAY_MATCHED", file=sys.stderr, flush=True)
     require(order["status"] == "new" and order["total"] == 250
             and re.fullmatch(r"web-[a-zA-Z0-9-]+", order["id"]), "guest order response")
     receipt = page.get_by_role("heading", name=f'Заказ №{order["id"]} принят', exact=True)
@@ -139,7 +164,7 @@ def checkout(page, title):
         page.reload()
     require(cart.value.ok and cart.value.json()["items"] == [], "guest cart after order")
     page.get_by_text("Корзина пуста", exact=True).wait_for()
-    require(orders == [201] and not failures, "guest order duplicate or API error")
+    require(orders == [201, 201] and not failures, "guest order duplicate or API error")
     return order["id"]
 
 
@@ -157,12 +182,32 @@ def extension_check(page, origin, width):
 
     page.set_viewport_size({"width": width, "height": 900})
     page.on("request", observe)
+    print(f"EXTENSIONS_{width}_WIZARD", file=sys.stderr, flush=True)
+    overview = page.locator("#overview")
+    overview.get_by_role("link", name="Начать настройку", exact=True).press("Enter")
+    steps = page.locator("#first-steps")
+    steps.get_by_role("heading", name="Товары", exact=True).wait_for()
+    for title in ("Реквизиты", "Товары", "Витрина", "Оплата и доставка", "Проверка заказа", "Проверка перед запуском"):
+        steps.get_by_role("link", name=title, exact=True).press("Enter")
+        steps.get_by_role("heading", name=title, exact=True).wait_for()
+        fits()
+    steps.get_by_role("link", name="Закрыть мастер", exact=True).press("Enter")
+    overview.wait_for()
     print(f"EXTENSIONS_{width}_PROFILES", file=sys.stderr, flush=True)
-    page.get_by_role("link", name="Интеграции", exact=True).press("Enter")
+    # First follow the existing connector-only page, then open the combined catalog.
+    overview.get_by_role("link", name="Интеграции", exact=True).press("Enter")
     page.get_by_role("heading", name="Интеграции", exact=True).wait_for()
     require(page.locator(".integration-profiles dd").all_inner_texts() == ["Выключен"] * 2,
             "extension check RU profiles")
     fits()
+    page.get_by_role("link", name="Центр расширений", exact=True).press("Enter")
+    page.get_by_role("heading", name="Центр расширений", exact=True).wait_for()
+    require(page.get_by_text("Продажи закрыты", exact=False).count() >= 3, "extension check locked sales")
+    nav = page.locator(".extension-center-navigation")
+    nav.get_by_role("link", name="Настроено в магазине", exact=True).press("Enter")
+    page.get_by_text("Подтверждённых подключений пока нет.", exact=True).wait_for()
+    fits()
+    nav.get_by_role("link", name="Каталог", exact=True).press("Enter")
     print(f"EXTENSIONS_{width}_FILTERS", file=sys.stderr, flush=True)
     form = page.locator("form.integration-filters")
     form.locator('input[name="q"]').fill("cdek")
@@ -171,12 +216,17 @@ def extension_check(page, origin, width):
     form.locator('select[name="lang"]').select_option("en")
     form.locator('input[name="compatible"]').check()
     form.get_by_role("button", name="Показать", exact=True).press("Enter")
-    page.get_by_role("heading", name="Integrations", exact=True).wait_for()
-    require(page.locator(".integration-profiles dd").all_inner_texts() == ["Disabled"] * 2
-            and page.locator(".integration-card").count() == 1
-            and "Versions are compatible" in page.get_by_role("article", name="CDEK", exact=True).inner_text(),
-            "extension check EN filters or profiles")
+    page.get_by_role("heading", name="Extension center", exact=True).wait_for()
+    card = page.get_by_role("article", name="CDEK", exact=True)
+    require(page.locator(".integration-card").count() == 1
+            and all(label in card.inner_text() for label in ("Versions are compatible", "Test mode only", "0.2.1")),
+            "extension check EN filters or compatibility")
     fits()
+    nav.get_by_role("link", name="Configured for this shop", exact=True).press("Enter")
+    page.get_by_text("No confirmed connections yet.", exact=True).wait_for()
+    profiles = page.locator(".integration-profiles dd").all_inner_texts()
+    require(len(profiles) == 2 and all(value.startswith("Disabled") for value in profiles),
+            "extension check EN profiles")
     print(f"EXTENSIONS_{width}_GALLERY", file=sys.stderr, flush=True)
     page.get_by_role("link", name="Storefront catalog", exact=True).press("Enter")
     page.get_by_role("heading", name="Storefront appearance", exact=True).wait_for()
@@ -196,7 +246,7 @@ def extension_check(page, origin, width):
             page.locator('a[lang="ru"]').press("Enter")
     page.get_by_role("link", name="К магазину", exact=True).press("Enter")
     page.wait_for_url(origin + "/shops/default")
-    page.locator("#orders").wait_for()
+    page.locator("#overview").wait_for()
     page.remove_listener("request", observe)
     require(not writes, "extension check attempted to write")
     print(f"EXTENSIONS_{width}_VERIFIED", file=sys.stderr, flush=True)
@@ -238,7 +288,7 @@ def browser(store, admin, state, owner, *, create=False):
                 form.locator('input[name="credential"]').fill(owner["password"])
                 form.locator('button[type="submit"]').click()
                 page.wait_for_url(origin + "/shops/default")
-                page.locator("#orders").wait_for()
+                page.locator("#overview").wait_for()
                 require(page.locator('a[href="#hosting"], #hosting').count() == 0
                         and "Тариф SaaS" not in page.locator("body").inner_text(),
                         "unexpected SaaS plan in the local dashboard")
@@ -248,14 +298,24 @@ def browser(store, admin, state, owner, *, create=False):
                     for width in (390, 1440):
                         extension_check(page, origin, width)
                     form = page.locator("#catalog form").filter(has=page.locator('input[name="sku"]'))
-                    form.locator("xpath=..").locator("summary").click()
+                    print("SELLER_NEW_PRODUCT", file=sys.stderr, flush=True)
+                    page.locator("#overview").get_by_role("link", name="Начать настройку", exact=True).press("Enter")
+                    page.locator("#first-steps").get_by_role("link", name="Добавить товар", exact=True).press("Enter")
+                    form.wait_for()
                     fields = {"external_id": state["sample"], "title": title,
                               "sku": state["sample"], "price": "125", "stock": "10"}
                     for name, value in fields.items():
                         form.locator(f'input[name="{name}"]').fill(value)
                     form.locator('button[type="submit"]').click()
+                page.locator("#catalog th").filter(has_text=title).wait_for(state="attached")
+                if create:
+                    page.get_by_role("link", name="Вернуться к шагу мастера", exact=True).press("Enter")
+                    page.locator("#first-steps").get_by_text("Товары добавлены", exact=True).wait_for()
+                page.locator('.shop-navigation a[href="#catalog"]').press("Enter")
                 page.locator("#catalog th").filter(has_text=title).wait_for()
                 if not create:
+                    print("SELLER_ORDER_DETAIL", file=sys.stderr, flush=True)
+                    page.locator('.shop-navigation a[href="#orders"]').press("Enter")
                     summary = page.locator("#orders summary").filter(has_text=state["order"])
                     summary.click()
                     summary.locator("xpath=..").get_by_role("link", name="Открыть заказ").click()

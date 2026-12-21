@@ -2,7 +2,7 @@ English · [Русский](install.ru.md) · [1sell](../README.md)
 
 # First installation
 
-Use this preview only for isolated tests with synthetic data. You can run your first store without buying an extension, joining a community, signing up for GitSell or connecting an external service. This version uses the dashboard sections below for manual setup. The owner sign-in, product editor and checkout use Russian labels. The integrations and appearance pages also support English.
+Use this preview only for isolated tests with synthetic data. You can run your first store without buying an extension, joining a community, signing up for GitSell or connecting an external service. The owner sign-in, setup guide, product editor and checkout use Russian labels. The integrations and appearance pages also support English.
 
 ## Prepare a Linux host
 
@@ -67,9 +67,9 @@ Choose **Войти по паролю** (Sign in with password). No email code i
 
 ## Check the shop before the first order
 
-1. Review **Доставка и условия продажи** (Delivery and sales terms) in the correct shop. Leave the terms unpublished. Do not enter real business details or choose **Опубликовать условия продажи** (Publish sales terms).
-2. In **Каталог** (Catalog), expand **Добавить товар или обновить по внешнему ID** (Add or update by external ID). In an empty shop use `mug-01` for **Внешний ID**, `Mug` for **Название** (Name), `MUG-01` for **SKU**, `125` for **Цена в рублях** (Price in roubles) and `10` for **Остаток, шт.** (Stock). Fill in all three offer fields and choose **Сохранить товар** (Save product). The test storefront immediately lists the offer. Reusing an external ID can update an existing item.
-3. Open **Интеграции** (Integrations). Under **Язык интерфейса** choose English and press **Показать** (Show results). Check that YooKassa and CDEK both show **Disabled** under **Shop test profiles**. Do not enter provider keys. Set Country to Russia, Category to Shipping, search for `cdek`, select **Compatible versions only** and choose **Show results**. A listing describes the profile version and compatibility. It does not install software or confirm a license, a configured profile or a successful exchange.
+1. In **Обзор магазина** (Shop overview), check the shop name and choose **Начать настройку** (Start setup). The guide opens at **Товары** (Products) for an empty local shop. Review **Реквизиты** (Seller details) manually. Leave the terms unpublished. Do not enter real business details or choose **Опубликовать условия продажи** (Publish sales terms).
+2. Select **Товары** (Products) and **Добавить товар** (Add product). In an empty shop use `mug-01` for **Внешний ID**, `Mug` for **Название** (Name), `MUG-01` for **SKU**, `125` for **Цена в рублях** (Price in roubles) and `10` for **Остаток, шт.** (Stock). Fill in all three offer fields and choose **Сохранить товар** (Save product). The test storefront immediately lists the offer. Reusing an external ID can update an existing item.
+3. Choose **Вернуться к шагу мастера** (Return to setup), then **Закрыть мастер** (Close guide). In the overview, **Интеграции** (Integrations) opens the original connector list. Follow **Центр расширений** (Extension center) to see storefront designs too. Choose English under **Язык интерфейса** and press **Показать** (Show results). Set Country to Russia, Category to Shipping, search for `cdek`, select **Compatible versions only** and choose **Show results**. Open **Configured for this shop**. Check that YooKassa and CDEK both show **Disabled**. Do not enter provider keys. A listing describes the profile version and compatibility. It does not install software or confirm a license, a configured profile or a successful exchange.
 4. Open **Storefront catalog**, also accessible from **Оформление витрины** (Storefront appearance) on the dashboard. Preview Starter Basic and close the preview with Escape. Keep the default appearance. Previewing a layout does not publish changes. Studio Pro requires a [separate entitlement](storefront-templates.md). The installer does not include one.
 5. Use **Back to shop**. You can revisit these sections after signing in again. External extensions, GitSell links and third-party accounts are optional.
 
