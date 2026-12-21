@@ -89,7 +89,7 @@ A fresh installation reserves stock for storefront orders. Before upgrading an e
 3. Place a new transfer order. The buyer sees the instructions in their order. Verify that packing is unavailable before confirmation. In the order details check the amount and currency. Use **Подтвердить поступление оплаты** (Confirm receipt of payment) to simulate receipt of the full amount. Check that the automatic cancellation deadline disappears. Packing deducts the stock once.
 4. If the seller disables confirmation before packing, they can record receipt later. An expired unpaid reservation prevents both packing and confirmation. Simulate all payments and refunds. There is no banking connection.
 
-Changing the settings or taking the first reserved order restricts rollback. For another clean trial, use a separate installation and retain the original data.
+Changing the settings or taking the first reserved order restricts rollback. For another clean trial, use a separate installation and retain the original data. Keep Core private. The [order entry points](operations.md#order-entry-points) have different authentication and reservation rules.
 
 ## Paid connectors
 
@@ -97,7 +97,7 @@ Installing 1sell and placing a first order require no purchase. In the dashboard
 
 - Ozon, Wildberries and Yandex Market each use a separate connector. If the purchase terms cover all your own shops, verify ownership of each with the supplier. Each installation and shop pair needs its own permission to run within the purchase term.
 - Run `./install.sh identity` from the installation directory. The first call creates a persistent identifier. Send the verified supplier the `installation_id` and shop ID (initially `default`) through a trusted channel. The same shop name on another server does not identify this installation. Keep your local files private.
-- Downloading the package alone does not grant permission to run it. Compare its version and SHA-256 with the delivery receipt. Use a separate worker following the supplier’s instructions. A valid entitlement and a current license revocation list are required. Stop if verification is unavailable. Keep external integrations disabled in rc.4.
+- Downloading the package alone does not grant permission to run it. Compare its version and SHA-256 with the delivery receipt. Use a separate worker following the supplier’s instructions. A valid entitlement and a current license revocation list are required. Stop if verification is unavailable. Keep external integrations disabled in rc.5.
 
 ## Storefront themes
 

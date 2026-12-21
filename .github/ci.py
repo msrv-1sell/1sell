@@ -1,9 +1,11 @@
 """Private, disposable installation checks for GitHub-hosted runners."""
 
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 
@@ -106,9 +108,10 @@ def owner():
     return info["password"]
 
 
-def checkout_mode(enabled):
+def checkout_mode(enabled, *, previous=False):
     state = json.loads(Path(".local/state.json").read_bytes())
-    check(state["CHECKOUT_FORMAT"] == ("manual-v1" if enabled else "legacy-v1"), "CHECKOUT_FORMAT")
+    manual = "manual-v1" if previous else "manual-v2"
+    check(state["CHECKOUT_FORMAT"] == (manual if enabled else "legacy-v1"), "CHECKOUT_FORMAT")
     root = Path(".local/releases") / state["BUILD_ID"]
     path = root / "checkout.key"
     check(path.exists() == enabled and (not enabled or path.stat().st_mode & 0o777 == 0o600),
@@ -146,6 +149,32 @@ def seller_checkout(action):
     check(result.returncode == 0, "CHECKOUT_" + action.upper())
 
 
+def filtered_checkout():
+    seller_checkout("filter")
+    state = json.loads(Path(".local/state.json").read_bytes())
+    context = ssl.create_default_context(cafile=".local/tls/server.crt")
+    client = HTTPSConnection("localhost", int(state["STORE_PORT"]), context=context, timeout=15)
+    try:
+        client.request("GET", "/media/ci-probe.bin")
+        with client.getresponse() as response:
+            check(response.status == 200 and response.read() == b"1sell media recovery check",
+                  "PUBLIC_MEDIA_AVAILABLE")
+    finally:
+        client.close()
+    routes = ("/api/v1/orders", "/internal/on-prem/checkout", "/api/orders", "/api/checkout")
+    for key in ("STORE_PORT", "SELLER_PORT"):
+        for route in routes:
+            client = HTTPSConnection("localhost", int(state[key]), context=context, timeout=15)
+            try:
+                client.request("POST", route, b"{}", {"Content-Type": "application/json"})
+                expected = 403 if key == "STORE_PORT" and route in routes[2:] else 404
+                with client.getresponse() as response:
+                    response.read()
+                    check(response.status == expected, "PRIVATE_ROUTING")
+            finally:
+                client.close()
+
+
 def install():
     check(not Path(".local").exists(), "EMPTY_INSTALLATION")
     run("CONFIG", INSTALL, "check-config")
@@ -157,6 +186,7 @@ def install():
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
     run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", *(["--retry"] if flow == "retry" else []))
     media("WRITE_MEDIA", write=True)
+    filtered_checkout()
     run("REPEAT_INSTALL", INSTALL)
     check(checkout_mode(True) == key, "REPEAT_KEEPS_KEY")
     check(owner() == original, "SAME_PASSWORD")
@@ -306,7 +336,7 @@ def protected_rollback(manifest, smoke, previous_images, previous_manifest):
     check(Path(".local/state.json").read_bytes() == state and volumes() == storage
           and running_build(manifest) == baseline, "RESTORE_UNCHANGED")
     check(journal() == evidence, "EVIDENCE_RETAINED")
-    run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm")
+    run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm", "--allow-unfiltered-core")
     check(running_build(previous_manifest) == previous_images, "PREVIOUS_IMAGES_WITH_EVIDENCE")
     check(journal() == evidence, "ROLLBACK_EVIDENCE_RETAINED")
     run("ORDER_AFTER_PROTECTED_ROLLBACK", sys.executable, "-IB", smoke, "--verify")
@@ -318,11 +348,75 @@ def protected_rollback(manifest, smoke, previous_images, previous_manifest):
     run("PROTECTED_ORDER", sys.executable, "-IB", smoke, "--verify")
     media("PROTECTED_MEDIA")
     run("PROTECTED_REVOCATION", *TEMPLATE, "rollback")
+    filtered_checkout()
     seller_checkout("configure")
     expect_checkout_refusal("SETTINGS_ROLLBACK_DENIED", "rollback")
     seller_checkout("transfer")
     expect_checkout_refusal("CONFIRMED_ROLLBACK_DENIED", "rollback")
     check(journal() == evidence, "BOTH_JOURNALS_RETAINED")
+
+
+def check_older_installer(original, reason):
+    (original / ".local").mkdir(mode=0o700)
+    (original / ".local/state.json").write_bytes(Path(".local/state.json").read_bytes())
+    refused = subprocess.run([original / "install.sh", "compose", "ps"],
+                             env={"PATH": os.environ["PATH"], "DOCKER_HOST": "unix:///nonexistent"},
+                             stdin=subprocess.DEVNULL, capture_output=True)
+    check(refused.returncode and reason in refused.stderr, "OLD_INSTALLER_REFUSED")
+
+
+def manual_records():
+    """Compare complete rows privately. Keep values and even their hashes out of CI logs."""
+    tables = ("on_prem_manual_payment_settings", "on_prem_manual_payment_snapshots",
+              "on_prem_manual_payment_confirmations", "orders", "order_items",
+              "agent_stock_reservations", "agent_stock_reservation_items", "stocks")
+    columns = [f"(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM {name} t)" for name in tables]
+    output = run("MANUAL_ROWS", INSTALL, "compose", "exec", "-T", "postgres", "psql", "-XqAt",
+                 "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1",
+                 "-c", "SET LOCAL timezone='UTC'; SELECT jsonb_build_array(" + ",".join(columns) + ")")
+    rows = json.loads(output)
+    check([len(group) for group in rows] == [1, 2, 1, 2, 2, 2, 2, 1], "MANUAL_COUNTS")
+    check(sorted(item["state"] for item in rows[5]) == ["consumed", "held"], "BOTH_RESERVATIONS")
+    return output
+
+
+def upgrade_manual(original, before, after, baseline, password):
+    """Keep the original held order and a second paid order across both directions."""
+    checkout_mode(True, previous=True)
+    seller_checkout("configure")
+    seller_checkout("transfer")
+    sample = manual_records()
+    run("UPDATE_MANUAL", INSTALL, "update")
+    active = running_build(after)
+    check(active["1sell-core"] != baseline["1sell-core"], "CHANGED_CORE")
+    checkout_mode(True)
+    check_older_installer(original, b"Unknown checkout format.")
+    filtered_checkout()
+    check(manual_records() == sample, "MANUAL_UPGRADE_RETAINED")
+    # Change policy on the new version. Restoring a pre-upgrade dump would lose this edit.
+    seller_checkout("edit")
+    updated = manual_records()
+    check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
+    state = Path(".local/state.json").read_bytes()
+    storage = volumes()
+    rejected = subprocess.run([INSTALL, "rollback", "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
+    check(rejected.returncode == 1 and b"--allow-unfiltered-core" in rejected.stderr
+          and b"Quiescing writers." not in rejected.stderr, "UNFILTERED_ROLLBACK_BLOCKED")
+    check(Path(".local/state.json").read_bytes() == state and volumes() == storage
+          and running_build(after) == active, "UNFILTERED_ROLLBACK_UNCHANGED")
+    run("MANUAL_ROLLBACK", INSTALL, "rollback", "--confirm", "--allow-unfiltered-core")
+    check(running_build(before) == baseline, "PREVIOUS_MANUAL_IMAGES")
+    checkout_mode(True, previous=True)
+    seller_checkout("check")
+    check(manual_records() == updated and owner() == password, "MANUAL_ROLLBACK_RETAINED")
+    media("MANUAL_ROLLBACK_MEDIA")
+    run("REAPPLY_MANUAL", INSTALL, "update")
+    running_build(after)
+    checkout_mode(True)
+    seller_checkout("check")
+    filtered_checkout()
+    check(manual_records() == updated and owner() == password, "MANUAL_REAPPLY_RETAINED")
+    media("MANUAL_REAPPLY_MEDIA")
 
 
 def upgrade():
@@ -334,7 +428,8 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3"} and new["release"] != old["release"], "ROLLBACK_BASE")
+    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3", "0.1.45-rc.4"}
+          and new["release"] != old["release"], "ROLLBACK_BASE")
     changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
     check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
     run("INSTALL_PREVIOUS", INSTALL)
@@ -348,18 +443,16 @@ def upgrade():
     candidate.rename(current)
     (original / ".local").rename(current / ".local")
     os.chdir(current)
+    if old["release"] == "0.1.45-rc.4":
+        upgrade_manual(original, before, after, baseline, password)
+        return
     for action, manifest in (("update", after), ("rollback", before)):
         run(action.upper(), INSTALL, action, *(["--confirm"] if action == "rollback" else []))
         images = running_build(manifest)
         if action == "update":
             checkout_mode(False)
             seller_checkout("legacy")
-            (original / ".local").mkdir(mode=0o700)
-            (original / ".local/state.json").write_bytes(Path(".local/state.json").read_bytes())
-            refused = subprocess.run([original / "install.sh", "compose", "ps"],
-                                     env={"PATH": os.environ["PATH"], "DOCKER_HOST": "unix:///nonexistent"},
-                                     stdin=subprocess.DEVNULL, capture_output=True)
-            check(refused.returncode and b"Unexpected settings." in refused.stderr, "OLD_INSTALLER_REFUSED")
+            check_older_installer(original, b"Unexpected settings.")
             check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
             storefront_import_as_operator()
             run("CANDIDATE_STOREFRONT_ENTITLEMENT", *TEMPLATE, "exercise")

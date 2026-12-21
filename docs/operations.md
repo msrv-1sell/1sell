@@ -68,9 +68,17 @@ After an update, the old volumes, images and backups remain available. Once the 
 
 If you enabled a signed storefront template, keep its separate operator ledger current. See [Offline storefront templates](storefront-templates.md) before restoring or rolling back.
 
+## Order entry points
+
+The storefront already reserved stock in rc.4 when reservations were enabled. The installer publishes only two HTTPS sites. The storefront accepts orders at `/api/orders` or `/api/checkout` and uses a server key to contact the internal service. The seller dashboard manages existing orders. Neither site exposes Core’s direct `POST /api/v1/orders` endpoint.
+
+In rc.5, Core itself restricts direct writes when reservations are enabled. A new import requires a separately configured trusted integration with `write` or `readwrite` access. Naming a channel in the request does not authenticate the importer. Direct imports follow their own rules and do not create storefront reservations. A previous request can be replayed only when Core can verify its original buyer, guest session or integration. Reconcile older guest orders without a bound session in the seller dashboard.
+
+Before upgrading, pause external writes and identify any clients calling Core directly. Keep its port private and untrusted containers off the shop networks. The standard installation issues no importer keys. Never use the storefront server key for imports. A global `API_KEYS` setting also changes access to other resources, including images. An integration needs a separate access review. Keep external services disabled in this preview.
+
 ## Enable reservations in an existing shop
 
-Skip this step for a fresh rc.4 installation. When upgrading from [rc.3](preview-0.1.45-rc.3.md) or rc.2 (schema 0085), a plain `./install.sh update` retains legacy checkout **without stock reservations**. From rc.1, first upgrade to rc.3 using its instructions, verify the data and make a separate backup.
+Skip this step for a fresh rc.5 installation. A normal update from [rc.4](preview-0.1.45-rc.4.md) retains your checkout mode, settings, orders and reservations. If reservations are already enabled, use only `./install.sh update`. When upgrading from [rc.3](preview-0.1.45-rc.3.md) or rc.2 (schema 0085), a plain `./install.sh update` retains legacy checkout **without stock reservations**. From rc.1, first upgrade to rc.3 using its instructions, verify the data and make a separate backup.
 
 Stop incoming orders and external writes before the transition. Reconcile all outstanding orders against stock on hand. Existing orders receive no retroactive reservations, payment terms or confirmations. Check that the quantity offered for sale already accounts for commitments on those orders.
 
@@ -86,7 +94,11 @@ The installer generates a dedicated key for the storefront server and Core. Dock
 
 Run `./install.sh rollback --confirm` with the current installer in a maintenance window. Keep both local builds, their images and a verified independent backup. A same-schema rollback uses a fresh copy of the current data.
 
-Rollback from `0086_on_prem_manual_payments` to `0085_paid_legal_evidence` requires the original version 1 settings and no history of reservations, payments, refunds, order payment snapshots or confirmations in any shop. These checks also apply when returning to legacy checkout on 0086 or replacing active data from a backup. Even a cancelled reserved order or changing the settings and then restoring their original values prevents that transition. In-place restore requires matching checkout modes.
+**Before returning from reserved checkout to rc.4 or an earlier Core, stop direct clients and isolate Core.** The previous Core can accept a new direct order without checking import permission or reserving stock. The normal command stops before taking the shop offline. Only in an isolated rehearsal, after reviewing the risk, run `./install.sh rollback --confirm --allow-unfiltered-core`. This acknowledgement keeps data checks in force. If isolation is impossible, keep the current build.
+
+A compatible rollback from rc.5 to rc.4 with reservations enabled preserves current orders, reservations, payment terms and confirmations on a copy of schema 0086. An application rollback within 0086 cannot switch checkout modes. Check outstanding orders and the settings version. Run `./install.sh update` to reapply rc.5.
+
+Rollback from `0086_on_prem_manual_payments` to `0085_paid_legal_evidence` requires the original version 1 settings and no history of reservations, payments, refunds, order payment snapshots or confirmations in any shop. These checks also apply when replacing active data from a backup. Even a cancelled reserved order or changing the settings and then restoring their original values prevents that transition. In-place restore requires matching checkout modes.
 
 The earlier pair is `0085_paid_legal_evidence` to `0084_seller_legal_receipts`. For that transition, both hosting journals must be empty across all shops. Skipping a revision is unsupported.
 

@@ -22,6 +22,13 @@ def request(path, method="GET", body=None, headers=None, status=200):
 
 def exercise():
     owner, state, action = json.load(sys.stdin)
+    if action == "filter":
+        # A channel name is not an integration credential.
+        for channel in ("web", "test-import"):
+            body = {"id": "test-" + secrets.token_hex(10), "channel": channel,
+                    "items": [{"offer_id": state["offer"], "qty": 1, "price": 125}]}
+            request("/api/v1/orders", "POST", body, status=409)
+        return
     shop = "/api/v1/seller/shops/default"
     user = request("/api/v1/auth/login", "POST", owner)
     auth = {"Authorization": "Bearer " + user["access_token"]}
@@ -30,8 +37,27 @@ def exercise():
     if not new:
         request(settings, headers=auth, status=404)
         return
-    request(shop + "/orders/" + state["order"] + "/manual-payment", headers=auth, status=404)
+    original = shop + "/orders/" + state["order"] + "/manual-payment"
+    if state["order"].startswith("web-"):
+        receipt = request(original, headers=auth)["manual_payment"]
+        assert receipt["reservation_state"] == "active" and receipt["status"] == "pending"
+        assert receipt["settings_version"] == 1 and receipt["reserve_hours"] == 24
+    else:
+        request(original, headers=auth, status=404)
     method = request(settings, headers=auth)
+    if action == "edit":
+        assert method["version"] == 2
+        method["expected_version"] = method.pop("version")
+        method["on_receipt"]["reserve_hours"] = 48
+        method["bank_transfer"].update(require_confirmation_before_packing=False, reserve_hours=96)
+        assert request(settings, "PUT", method, auth)["version"] == 3
+        return
+    if action == "check":
+        assert method["version"] == 3 and method["on_receipt"]["reserve_hours"] == 48
+        transfer = method["bank_transfer"]
+        assert transfer["enabled"] and not transfer["require_confirmation_before_packing"]
+        assert transfer["reserve_hours"] == 96
+        return
     if action == "configure":
         assert method == {"version": 1, "on_receipt": {"enabled": True, "reserve_hours": 24},
                           "bank_transfer": {"enabled": False, "reserve_hours": 72, "instructions": None,

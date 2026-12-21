@@ -4,9 +4,11 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use [1sell v0.1.45-rc.4](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.4) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.4.md) before installing or upgrading from rc.3.
+**Testing preview.** Use [1sell v0.1.45-rc.5](https://github.com/msrv-1sell/1sell/releases) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.5.md) before installing or upgrading from rc.4.
 
-**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. **A normal update from rc.3 or rc.2** retains legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
+**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. An update from rc.4 keeps the selected mode. From rc.3 or rc.2 it keeps legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
+
+The commands below are for rc.5. Until it appears in the release list, use [rc.4](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.4) and the instructions in its archive.
 
 ## Install locally
 
@@ -16,12 +18,12 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download [1sell-installer-0.1.45-rc.4.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.4/1sell-installer-0.1.45-rc.4.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.4/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
+Select v0.1.45-rc.5 in the [release list](https://github.com/msrv-1sell/1sell/releases). Download `1sell-installer-0.1.45-rc.5.tar.gz` and `SHA256SUMS` into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
-tar -xzf 1sell-installer-0.1.45-rc.4.tar.gz &&
-cd 1sell-0.1.45-rc.4
+tar -xzf 1sell-installer-0.1.45-rc.5.tar.gz &&
+cd 1sell-0.1.45-rc.5
 ```
 
 If you have already extracted the verified installer, open that directory. Check the `release` field in [`versions.json`](versions.json) before continuing.
@@ -29,7 +31,7 @@ If you have already extracted the verified installer, open that directory. Check
 ### From Git
 
 ```sh
-git clone --branch v0.1.45-rc.4 --single-branch https://github.com/msrv-1sell/1sell.git &&
+git clone --branch v0.1.45-rc.5 --single-branch https://github.com/msrv-1sell/1sell.git &&
 cd 1sell
 ```
 

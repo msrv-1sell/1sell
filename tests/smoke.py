@@ -443,13 +443,13 @@ def main():
         if args.browser:
             seller("empty", state, owner)
             browser(store, admin, state, owner, create=True, retry=args.retry,
-                    manual=settings.get("CHECKOUT_FORMAT") == "manual-v1")
+                    manual=settings.get("CHECKOUT_FORMAT") in ("manual-v1", "manual-v2"))
             state["product"] = seller("inspect", state, owner)
         else:
             state["product"] = seller("create", state, owner)
         state["offer"] = catalog(store, state)
         if not args.browser:
-            state["order"] = place_order(store, state, manual=settings.get("CHECKOUT_FORMAT") == "manual-v1")
+            state["order"] = place_order(store, state, manual=settings.get("CHECKOUT_FORMAT") in ("manual-v1", "manual-v2"))
         state["created"] = seller("verify", state, owner)
         with os.fdopen(os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             json.dump(state, file)

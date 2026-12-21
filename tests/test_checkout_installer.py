@@ -121,7 +121,9 @@ class CheckoutTests(unittest.TestCase):
                     self.assertNotIn("ON_PREM_CHECKOUT_SECRET", env)
             if secret:
                 self.assertEqual(raw.count(secret), 2)
-            self.assertEqual(model["services"]["core"]["environment"]["INTEGRATION_ACCESS_MODE"], "on-prem")
+            core = model["services"]["core"]["environment"]
+            self.assertEqual(core["INTEGRATION_ACCESS_MODE"], "on-prem")
+            self.assertFalse("API_KEYS" in core)
 
 
 
@@ -141,6 +143,7 @@ class TransitionTests(unittest.TestCase):
             folder = app.release(cfg)
             folder.mkdir(parents=True)
             app.write(folder / "schema", rev.encode())
+            app.write(folder / "versions.json", app.LOCK.read_bytes())
         app.write(app.STATE, self.active)
         app.write(self.home / "previous.json", self.previous)
         self.volumes.return_value = 3
@@ -165,6 +168,51 @@ class TransitionTests(unittest.TestCase):
             with self.assertRaises(app.Failure):
                 app.deploy("update", manual, enable_checkout=True)
 
+    def previous_manual(self):
+        earlier = {**self.previous, app.CHECKOUT: app.UNFILTERED}
+        app.write(self.home / "previous.json", earlier)
+        root = app.release(earlier)
+        app.write(root / "schema", app.WITH_CHECKOUT.encode())
+        app.write(root / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
+        app.write(root / "checkout.mode", app.UNFILTERED.encode())
+        app.write(root / "checkout.key", os.urandom(32).hex().encode())
+        self.sql.return_value = app.WITH_CHECKOUT
+        return earlier
+
+    def test_upgrade_keeps_reservations_and_enables_direct_write_filter(self):
+        earlier = self.previous_manual()
+        with patch.object(app, "migrate"):
+            self.assertEqual(app.deploy("update", earlier)[app.CHECKOUT], app.MANUAL)
+            with self.assertRaises(app.Failure):
+                app.deploy("update", earlier, enable_checkout=True)
+
+    def test_prior_manual_build_needs_verified_manifest_and_risk_acknowledgement(self):
+        earlier = self.previous_manual()
+        with patch.object(app, "RC4_MANIFEST", "0" * 64):
+            with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
+                app.deploy("rollback", self.active, allow_unfiltered=True)
+        with patch.object(app, "RC4_MANIFEST", app.digest(app.LOCK)):
+            with self.assertRaisesRegex(app.Failure, "allow-unfiltered-core"):
+                app.deploy("rollback", self.active)
+            self.snapshot.assert_not_called()
+            self.start.assert_not_called()
+            with patch.object(app, "migrate") as migrate:
+                result = app.deploy("rollback", self.active, allow_unfiltered=True)
+            self.assertEqual(result[app.CHECKOUT], app.UNFILTERED)
+            self.assertEqual(result["BUILD_ID"], earlier["BUILD_ID"])
+            self.assertNotEqual(result["DATA_ID"], self.active["DATA_ID"])
+            migrate.assert_called_once_with(result, self.copy, downgrade_build=None)
+
+    def test_missing_rollback_key_stops_before_downtime(self):
+        earlier = self.previous_manual()
+        (app.release(earlier) / "checkout.key").unlink()
+        with patch.object(app, "RC4_MANIFEST", app.digest(app.LOCK)):
+            with self.assertRaisesRegex(app.Failure, "checkout.key"):
+                app.deploy("rollback", self.active, allow_unfiltered=True)
+        self.snapshot.assert_not_called()
+        self.start.assert_not_called()
+        self.compose.assert_not_called()
+
     def test_no_unknown_jump_from_rc1(self):
         self.sql.return_value = app.BEFORE_EVIDENCE
         with self.assertRaises(app.Failure):
@@ -178,7 +226,8 @@ class TransitionTests(unittest.TestCase):
             for answer in ("f", "", "t\nf", app.Failure("database unavailable")):
                 self.sql.side_effect = [head] + (["t"] if action == "restore" else []) + [head, answer]
                 with self.assertRaises(app.Failure):
-                    app.deploy(action, self.active, self.copy if action == "restore" else None)
+                    app.deploy(action, self.active, self.copy if action == "restore" else None,
+                               allow_unfiltered=action == "rollback")
         self.snapshot.assert_not_called()
         self.start.assert_not_called()
         self.prepare.assert_not_called()
@@ -189,7 +238,8 @@ class TransitionTests(unittest.TestCase):
             self.sql.side_effect = ([head, head, "t", head, "f"] if action == "rollback"
                                     else [head, "t", head, "t", head, "t", head, "f"])
             with self.assertRaisesRegex(app.Failure, "Cannot replace checkout history"):
-                app.deploy(action, self.active, self.copy if action == "restore" else None)
+                app.deploy(action, self.active, self.copy if action == "restore" else None,
+                           allow_unfiltered=action == "rollback")
             self.start.assert_called_once_with(self.active)
             self.start.reset_mock()
             self.assertEqual(json.loads(app.STATE.read_bytes()), self.active)
@@ -198,16 +248,16 @@ class TransitionTests(unittest.TestCase):
     def test_cannot_turn_off_manual_checkout_by_rolling_back_within_same_schema(self):
         app.write(self.home / "previous.json", {**self.previous, app.CHECKOUT: app.LEGACY})
         app.write(app.release(self.previous) / "schema", app.WITH_CHECKOUT.encode())
-        self.sql.side_effect = [app.WITH_CHECKOUT, app.WITH_CHECKOUT, "f"]
-        with self.assertRaisesRegex(app.Failure, "Cannot replace checkout history"):
-            app.deploy("rollback", self.active)
+        self.sql.return_value = app.WITH_CHECKOUT
+        with self.assertRaisesRegex(app.Failure, "Cannot change the checkout mode"):
+            app.deploy("rollback", self.active, allow_unfiltered=True)
         self.snapshot.assert_not_called()
 
     def test_newer_image_downgrades_only_a_rechecked_copy(self):
         old, new = app.WITH_EVIDENCE, app.WITH_CHECKOUT
         self.sql.side_effect = [new, new, "t", new, "t", new, "t", old, old]
         self.volumes.side_effect = [3, 0]
-        result = app.deploy("rollback", self.active)
+        result = app.deploy("rollback", self.active, allow_unfiltered=True)
         self.assertNotEqual(result["DATA_ID"], self.active["DATA_ID"])
         self.assertNotIn(app.CHECKOUT, result)
         down, up = self.compose.call_args_list[-2:]
@@ -222,7 +272,7 @@ class TransitionTests(unittest.TestCase):
         self.sql.side_effect = [new, new, "t", new, "t", new, "f"]
         self.volumes.side_effect = [3, 0]
         with self.assertRaisesRegex(app.Failure, "Cannot replace checkout history"):
-            app.deploy("rollback", self.active)
+            app.deploy("rollback", self.active, allow_unfiltered=True)
         self.start.assert_called_once_with(self.active)
         self.assertEqual(json.loads(app.STATE.read_bytes()), self.active)
         self.assertFalse(any("downgrade" in record.args for record in self.compose.call_args_list))

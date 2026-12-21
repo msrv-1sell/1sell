@@ -46,7 +46,11 @@ WITH_CHECKOUT = "0086_on_prem_manual_payments"
 # Previous installers reject unknown state fields. Never drop this marker while
 # an installation needs the newer checkout checks, even on a legacy upgrade.
 CHECKOUT = "CHECKOUT_FORMAT"
-MANUAL = "manual-v1"
+MANUAL = "manual-v2"
+UNFILTERED = "manual-v1"
+RESERVING = (UNFILTERED, MANUAL)
+# The previous, compatible manual build predates Core's direct-write filter.
+RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9"
 LEGACY = "legacy-v1"
 
 
@@ -135,7 +139,7 @@ def unpack(archive, prefix, context):
 
 
 def validate(cfg):
-    require(CHECKOUT not in cfg or cfg[CHECKOUT] in (LEGACY, MANUAL), "Unknown checkout format.")
+    require(CHECKOUT not in cfg or cfg[CHECKOUT] in (LEGACY, *RESERVING), "Unknown checkout format.")
     require(set(cfg) - {CHECKOUT} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
             "STORE_HOST", "SELLER_HOST", "BUILD_ID", "DATA_ID", "PROVIDER_KEY"}
             and cfg["TLS_MODE"] in ("local", "provided"), "Unexpected settings.")
@@ -213,6 +217,14 @@ def release(cfg):
     return HOME / "releases" / cfg["BUILD_ID"]
 
 
+def check_manual_build(cfg):
+    mode = cfg.get(CHECKOUT)
+    if mode in RESERVING:
+        expected = RC4_MANIFEST if mode == UNFILTERED else digest(LOCK)
+        require(digest(private(release(cfg) / "versions.json")) == expected,
+                "Unrecognized manual checkout build. Use the matching installer.")
+
+
 def checkout_environment(cfg):
     root = release(cfg)
     mode = cfg.get(CHECKOUT)
@@ -223,11 +235,12 @@ def checkout_environment(cfg):
         require(not uses_checkout and not os.path.lexists(marker) and not os.path.lexists(key),
                 "Missing checkout format. Recover the installation settings.")
         return {}
-    require(uses_checkout and mode in (LEGACY, MANUAL) and private(marker).read_text() == mode,
+    require(uses_checkout and mode in (LEGACY, *RESERVING) and private(marker).read_text() == mode,
             "The checkout format does not match the installed build.")
     if mode == LEGACY:
         require(not os.path.lexists(key), "Unexpected checkout key for a legacy build.")
         return {"INSTALLER_CHECKOUT_MODE": "0"}
+    check_manual_build(cfg)
     secret = private(key).read_bytes()
     require(re.fullmatch(b"[0-9a-f]{64}", secret), "Invalid private checkout key.")
     return {"INSTALLER_CHECKOUT_MODE": "1", "INSTALLER_CHECKOUT_SECRET": secret.decode("ascii")}
@@ -794,14 +807,14 @@ def copy_settings(copy, replacement=None):
         write(TLS / name, private((replacement or copy) / name).read_bytes())
 
 
-def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False):
+def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, allow_unfiltered=False):
     """Prepare before downtime. Every replacement uses new, distinct volumes."""
     previous = HOME / "previous.json"
     exists = volumes(old) if old else 0
     require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
     checked = None
     check_checkout = False
-    require(not enable_checkout or (action == "update" and old and old.get(CHECKOUT) != MANUAL),
+    require(not enable_checkout or (action == "update" and old and old.get(CHECKOUT) not in RESERVING),
             "The explicit checkout transition requires an existing legacy installation.")
     if copy:
         cfg = verify(copy)
@@ -832,7 +845,7 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False):
         if action == "update":
             require(schema(old) == (WITH_CHECKOUT if CHECKOUT in old else WITH_EVIDENCE),
                     "Unsupported update source. Upgrade older schemas to rc.3 first.")
-            cfg[CHECKOUT] = MANUAL if enable_checkout else old.get(CHECKOUT, LEGACY)
+            cfg[CHECKOUT] = MANUAL if enable_checkout or old.get(CHECKOUT) in RESERVING else LEGACY
         tls_context(old)
     else:
         cfg = initial()
@@ -850,7 +863,7 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False):
     if action == "rollback":
         prior = validate(json.loads(private(previous).read_bytes()))
         require(prior["PROJECT"] == cfg["PROJECT"], "Different rollback project.")
-        require(prior.get(CHECKOUT) != MANUAL or old.get(CHECKOUT) == MANUAL,
+        require(prior.get(CHECKOUT) not in RESERVING or old.get(CHECKOUT) in RESERVING,
                 "Use update --enable-checkout --confirm to enable manual checkout.")
         cfg.pop(CHECKOUT, None)
         if CHECKOUT in prior:
@@ -863,9 +876,18 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False):
         require((CHECKOUT in old) == (current == WITH_CHECKOUT)
                 and (CHECKOUT in cfg) == (target == WITH_CHECKOUT),
                 "The installed checkout format does not match the schema.")
-        check_checkout = current == WITH_CHECKOUT and old[CHECKOUT] != cfg.get(CHECKOUT)
+        if current == target == WITH_CHECKOUT:
+            require((old[CHECKOUT] in RESERVING) == (cfg[CHECKOUT] in RESERVING),
+                    "Cannot change the checkout mode by rolling back applications.")
+            # Validate the target's mode, manifest and key before stopping any service.
+            checkout_environment(cfg)
+        check_checkout = current == WITH_CHECKOUT and current != target
         if check_checkout:
             require_empty_checkout(old)
+        if old.get(CHECKOUT) == MANUAL and cfg.get(CHECKOUT) != MANUAL:
+            info("WARNING: the previous Core allows direct order creation without a stock reservation.")
+            require(allow_unfiltered,
+                    "Isolate Core first. To accept the risk use rollback --confirm --allow-unfiltered-core.")
         if current != target:
             require((current, target) in ((WITH_EVIDENCE, BEFORE_EVIDENCE), (WITH_CHECKOUT, WITH_EVIDENCE)),
                     "Unsupported rollback. Reconcile changes and recover separately.")
@@ -1003,6 +1025,9 @@ def main():
         if mode == "restore":
             command.add_argument("path", type=Path)
             command.add_argument("--renew-tls", action="store_true")
+        else:
+            command.add_argument("--allow-unfiltered-core", action="store_true",
+                                 help="Acknowledge that the previous Core lacks the direct order filter.")
         command.add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("verify-backup").add_argument("path", type=Path)
     sub.add_parser("compose").add_argument("args", nargs=argparse.REMAINDER)
@@ -1067,7 +1092,8 @@ def main():
             with tempfile.TemporaryDirectory(dir=HOME) as temp:
                 renew_cert = (action == "install" and not cfg) or getattr(args, "renew_tls", False)
                 cfg = deploy(action, cfg, getattr(args, "path", None), Path(temp) if renew_cert else None,
-                             enable_checkout=action == "update" and args.enable_checkout)
+                             enable_checkout=action == "update" and args.enable_checkout,
+                             allow_unfiltered=action == "rollback" and args.allow_unfiltered_core)
         info(f"Storefront https://{cfg['STORE_HOST']}:{cfg['STORE_PORT']}/")
         info(f"Dashboard https://{cfg['SELLER_HOST']}:{cfg['SELLER_PORT']}/")
         info("Protect the owner credentials in .local/owner.json.")
