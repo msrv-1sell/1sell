@@ -4,7 +4,7 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use 1sell v0.1.45-rc.6 only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.6.md) before installing or upgrading. Check [Releases](https://github.com/msrv-1sell/1sell/releases) first. If rc.6 is not listed yet, follow the [rc.5 instructions](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.5/README.md) instead.
+**Testing preview.** Use 1sell [v0.1.45-rc.6](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.6) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.6.md) before installing or upgrading.
 
 **Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. An update from rc.5 or rc.4 keeps the selected mode. From rc.3 or rc.2 it keeps legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
 
@@ -16,7 +16,7 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-From the rc.6 release, download `1sell-installer-0.1.45-rc.6.tar.gz` and `SHA256SUMS` into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
+Download [1sell-installer-0.1.45-rc.6.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.6/1sell-installer-0.1.45-rc.6.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.6/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
