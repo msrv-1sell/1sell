@@ -213,6 +213,27 @@ class TransitionTests(unittest.TestCase):
         self.start.assert_not_called()
         self.compose.assert_not_called()
 
+    def test_return_to_filtered_build_requires_exact_manifest_without_unfiltered_opt_in(self):
+        earlier = {**self.previous_manual(), app.CHECKOUT: app.MANUAL}
+        app.write(self.home / "previous.json", earlier)
+        root = app.release(earlier)
+        app.write(root / "checkout.mode", app.MANUAL.encode())
+        manifest = root / "versions.json"
+        app.write(manifest, b"synthetic filtered release")
+        with patch.object(app, "RC5_MANIFEST", app.digest(manifest)):
+            app.write(manifest, b"synthetic filtered release ")
+            with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
+                app.deploy("rollback", self.active, allow_unfiltered=True)
+            self.snapshot.assert_not_called()
+            self.start.assert_not_called()
+            app.write(manifest, b"synthetic filtered release")
+            with patch.object(app, "migrate") as migrate:
+                result = app.deploy("rollback", self.active)
+            self.assertEqual(result[app.CHECKOUT], app.MANUAL)
+            self.assertEqual(result["BUILD_ID"], earlier["BUILD_ID"])
+            self.assertNotEqual(result["DATA_ID"], self.active["DATA_ID"])
+            migrate.assert_called_once_with(result, self.copy, downgrade_build=None)
+
     def test_no_unknown_jump_from_rc1(self):
         self.sql.return_value = app.BEFORE_EVIDENCE
         with self.assertRaises(app.Failure):

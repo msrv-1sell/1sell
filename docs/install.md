@@ -93,11 +93,11 @@ Changing the settings or taking the first reserved order restricts rollback. For
 
 ## Paid connectors
 
-Installing 1sell and placing a first order require no purchase. In the dashboard open **Интеграции** (Integrations) → **Центр расширений** (Extension center) → **Каталог** (Catalog). Choose a country and find the marketplace. Check compatibility and permissions. If the card links to GitSell, review availability, duration and the supplier’s separate terms there. A listing may remain visible while sales are closed.
+Installing 1sell and placing a first order require no purchase. In the dashboard open **Интеграции** (Integrations) → **Центр расширений** (Extension center) → **Каталог** (Catalog). Choose a country and find the marketplace. Check compatibility and permissions. For Ozon, Wildberries and Yandex Market, **Paid connector** means a separate package for a self-hosted shop. **Terms and purchase on GitSell.ru** opens the regional listing. Check availability, price, term, download access and the supplier’s conditions there. The dashboard does not display a live sales status. Core checks access for each shop. Buying a package does not activate it in SaaS. Leave purchases and real connections out of this preview test.
 
 - Ozon, Wildberries and Yandex Market each use a separate connector. If the purchase terms cover all your own shops, verify ownership of each with the supplier. Each installation and shop pair needs its own permission to run within the purchase term.
 - Run `./install.sh identity` from the installation directory. The first call creates a persistent identifier. Send the verified supplier the `installation_id` and shop ID (initially `default`) through a trusted channel. The same shop name on another server does not identify this installation. Keep your local files private.
-- Downloading the package alone does not grant permission to run it. Compare its version and SHA-256 with the delivery receipt. Use a separate worker following the supplier’s instructions. A valid entitlement and a current license revocation list are required. Stop if verification is unavailable. Keep external integrations disabled in rc.5.
+- Downloading the package alone does not grant permission to run it. Compare its version and SHA-256 with the delivery receipt. Use a separate worker following the supplier’s instructions. A valid entitlement and a current license revocation list are required. Stop if verification is unavailable. Keep external integrations disabled in rc.6.
 
 ## Storefront themes
 

@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import sys
+from urllib.parse import urlencode
 
 
 def request(path, method="GET", body=None, headers=None, status=200):
@@ -39,6 +40,12 @@ def exercise():
         return
     original = shop + "/orders/" + state["order"] + "/manual-payment"
     if state["order"].startswith("web-"):
+        detail = request(shop + "/orders/detail?" + urlencode({"order_id": state["order"]}), headers=auth)
+        line, = detail["items"]
+        assert detail["id"] == state["order"] and detail["created_at"] == state["created"]
+        assert line["sku"] == state["sample"] and line["offer_id"] == state["offer"]
+        product, = request(shop + "/catalog", headers=auth)
+        assert product["id"] == state["product"] and product["external_id"] == state["sample"]
         receipt = request(original, headers=auth)["manual_payment"]
         assert receipt["reservation_state"] == "active" and receipt["status"] == "pending"
         assert receipt["settings_version"] == 1 and receipt["reserve_hours"] == 24

@@ -231,6 +231,27 @@ def checkout(page, title, *, retry, manual):
     return order["id"]
 
 
+def paid_listings(page, locale):
+    """Check the supplier links without leaving the local site or granting any rights."""
+    ru = locale == "ru"
+    label = "Условия и покупка на GitSell.ru" if ru else "Terms and purchase on GitSell.ru"
+    payment = "Платный коннектор" if ru else "Paid connector"
+    mode = ("Подключение доступно только для 1sell на своём сервере" if ru
+            else "Connectors can be set up only on self-hosted 1sell")
+    require(page.get_by_role("link", name=label, exact=True).count() == 3, "paid listing count")
+    for slug, title in (("ozon", "Ozon"), ("wildberries", "Wildberries"),
+                        ("yandex-market", "Яндекс Маркет" if ru else "Yandex Market")):
+        card = page.get_by_role("article", name=title, exact=True)
+        link = card.get_by_role("link", name=label, exact=True)
+        text = card.inner_text()
+        require(all(part in text for part in (payment, mode, "0.2.3"))
+                and "Продажи закрыты" not in text and "Sales closed" not in text
+                and card.locator("a").count() == 1 and link.is_visible()
+                and link.get_attribute("href") == "https://gitsell.ru/msrv-1sell/1sell-connector-" + slug
+                and "noreferrer" in (link.get_attribute("rel") or "").split(),
+                "paid marketplace terms and access")
+
+
 def extension_check(page, origin, width):
     """Browse the local registry and preview a layout without publishing or connecting."""
     writes = []
@@ -262,12 +283,14 @@ def extension_check(page, origin, width):
     # First follow the existing connector-only page, then open the combined catalog.
     overview.get_by_role("link", name="Интеграции", exact=True).press("Enter")
     page.get_by_role("heading", name="Интеграции", exact=True).wait_for()
+    paid_listings(page, "ru")
     require(page.locator(".integration-profiles dd").all_inner_texts() == ["Выключен"] * 2,
             "extension check RU profiles")
     fits()
     page.get_by_role("link", name="Центр расширений", exact=True).press("Enter")
     page.get_by_role("heading", name="Центр расширений", exact=True).wait_for()
-    require(page.get_by_text("Продажи закрыты", exact=False).count() >= 3, "extension check locked sales")
+    paid_listings(page, "ru")
+    fits()
     nav = page.locator(".extension-center-navigation")
     nav.get_by_role("link", name="Настроено в магазине", exact=True).press("Enter")
     page.get_by_text("Подтверждённых подключений пока нет.", exact=True).wait_for()
@@ -275,14 +298,19 @@ def extension_check(page, origin, width):
     nav.get_by_role("link", name="Каталог", exact=True).press("Enter")
     print(f"EXTENSIONS_{width}_FILTERS", file=sys.stderr, flush=True)
     form = page.locator("form.integration-filters")
+    form.locator('select[name="lang"]').select_option("en")
+    form.get_by_role("button", name="Показать", exact=True).press("Enter")
+    page.get_by_role("heading", name="Extension center", exact=True).wait_for()
+    paid_listings(page, "en")
+    fits()
+    print(f"EXTENSIONS_{width}_PAID_LISTINGS", file=sys.stderr, flush=True)
     form.locator('input[name="q"]').fill("cdek")
     form.locator('select[name="country"]').select_option("RU")
     form.locator('select[name="category"]').select_option("shipping")
-    form.locator('select[name="lang"]').select_option("en")
     form.locator('input[name="compatible"]').check()
-    form.get_by_role("button", name="Показать", exact=True).press("Enter")
-    page.get_by_role("heading", name="Extension center", exact=True).wait_for()
+    form.get_by_role("button", name="Show results", exact=True).press("Enter")
     card = page.get_by_role("article", name="CDEK", exact=True)
+    page.locator(".integration-card:only-child").wait_for()
     require(page.locator(".integration-card").count() == 1
             and all(label in card.inner_text() for label in ("Versions are compatible", "Test mode only", "0.2.1")),
             "extension check EN filters or compatibility")

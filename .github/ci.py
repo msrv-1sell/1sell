@@ -83,7 +83,7 @@ def run(code, *command):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
-        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|GALLERY|VERIFIED)", line):
+        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|PAID_LISTINGS|GALLERY|VERIFIED)", line):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
                          rb"RESUME_AFTER_RESTORE|VERIFY_ROLLBACK)", line) or line in TEMPLATE_FAILURES):
@@ -356,9 +356,16 @@ def protected_rollback(manifest, smoke, previous_images, previous_manifest):
     check(journal() == evidence, "BOTH_JOURNALS_RETAINED")
 
 
-def check_older_installer(original, reason):
+def check_older_installer(original, reason, *, with_manifest=False):
     (original / ".local").mkdir(mode=0o700)
-    (original / ".local/state.json").write_bytes(Path(".local/state.json").read_bytes())
+    state = Path(".local/state.json").read_bytes()
+    (original / ".local/state.json").write_bytes(state)
+    if with_manifest:
+        # A previous installer using the same mode must still reject the new manifest.
+        root = Path(".local/releases") / json.loads(state)["BUILD_ID"]
+        (original / root).mkdir(parents=True, mode=0o700)
+        for name in ("checkout.mode", "compose.yaml", "versions.json"):
+            (original / root / name).write_bytes((root / name).read_bytes())
     refused = subprocess.run([original / "install.sh", "compose", "ps"],
                              env={"PATH": os.environ["PATH"], "DOCKER_HOST": "unix:///nonexistent"},
                              stdin=subprocess.DEVNULL, capture_output=True)
@@ -380,33 +387,41 @@ def manual_records():
     return output
 
 
-def upgrade_manual(original, before, after, baseline, password):
+def upgrade_manual(original, before, after, baseline, password, *, unfiltered):
     """Keep the original held order and a second paid order across both directions."""
-    checkout_mode(True, previous=True)
+    checkout_mode(True, previous=unfiltered)
     seller_checkout("configure")
     seller_checkout("transfer")
     sample = manual_records()
     run("UPDATE_MANUAL", INSTALL, "update")
     active = running_build(after)
-    check(active["1sell-core"] != baseline["1sell-core"], "CHANGED_CORE")
+    check(active["1sell-admin"] != baseline["1sell-admin"], "CHANGED_ADMIN")
+    if unfiltered:
+        check(active["1sell-core"] != baseline["1sell-core"], "CHANGED_CORE")
     checkout_mode(True)
-    check_older_installer(original, b"Unknown checkout format.")
+    if unfiltered:
+        check_older_installer(original, b"Unknown checkout format.")
+    else:
+        check_older_installer(original, b"Unrecognized manual checkout build.", with_manifest=True)
     filtered_checkout()
     check(manual_records() == sample, "MANUAL_UPGRADE_RETAINED")
     # Change policy on the new version. Restoring a pre-upgrade dump would lose this edit.
     seller_checkout("edit")
     updated = manual_records()
     check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
-    state = Path(".local/state.json").read_bytes()
-    storage = volumes()
-    rejected = subprocess.run([INSTALL, "rollback", "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
-    check(rejected.returncode == 1 and b"--allow-unfiltered-core" in rejected.stderr
-          and b"Quiescing writers." not in rejected.stderr, "UNFILTERED_ROLLBACK_BLOCKED")
-    check(Path(".local/state.json").read_bytes() == state and volumes() == storage
-          and running_build(after) == active, "UNFILTERED_ROLLBACK_UNCHANGED")
-    run("MANUAL_ROLLBACK", INSTALL, "rollback", "--confirm", "--allow-unfiltered-core")
+    if unfiltered:
+        state = Path(".local/state.json").read_bytes()
+        storage = volumes()
+        rejected = subprocess.run([INSTALL, "rollback", "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
+        check(rejected.returncode == 1 and b"--allow-unfiltered-core" in rejected.stderr
+              and b"Quiescing writers." not in rejected.stderr, "UNFILTERED_ROLLBACK_BLOCKED")
+        check(Path(".local/state.json").read_bytes() == state and volumes() == storage
+              and running_build(after) == active, "UNFILTERED_ROLLBACK_UNCHANGED")
+    run("MANUAL_ROLLBACK", INSTALL, "rollback", "--confirm", *(["--allow-unfiltered-core"] if unfiltered else []))
     check(running_build(before) == baseline, "PREVIOUS_MANUAL_IMAGES")
-    checkout_mode(True, previous=True)
+    checkout_mode(True, previous=unfiltered)
+    if not unfiltered:
+        filtered_checkout()
     seller_checkout("check")
     check(manual_records() == updated and owner() == password, "MANUAL_ROLLBACK_RETAINED")
     media("MANUAL_ROLLBACK_MEDIA")
@@ -428,10 +443,13 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3", "0.1.45-rc.4"}
+    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3", "0.1.45-rc.4", "0.1.45-rc.5"}
           and new["release"] != old["release"], "ROLLBACK_BASE")
     changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
     check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
+    if old["release"] == "0.1.45-rc.5":
+        check(changed == ["1sell-admin"] and old["api"] == new["api"]
+              and old["components"].keys() == new["components"].keys(), "ADMIN_ONLY")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
     password = owner()
@@ -443,8 +461,8 @@ def upgrade():
     candidate.rename(current)
     (original / ".local").rename(current / ".local")
     os.chdir(current)
-    if old["release"] == "0.1.45-rc.4":
-        upgrade_manual(original, before, after, baseline, password)
+    if old["release"] in {"0.1.45-rc.4", "0.1.45-rc.5"}:
+        upgrade_manual(original, before, after, baseline, password, unfiltered=old["release"] == "0.1.45-rc.4")
         return
     for action, manifest in (("update", after), ("rollback", before)):
         run(action.upper(), INSTALL, action, *(["--confirm"] if action == "rollback" else []))

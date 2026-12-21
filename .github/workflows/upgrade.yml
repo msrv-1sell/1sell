@@ -3,14 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       previous_commit:
-        description: Previous release commit (rc.4, rc.3 or rc.2)
+        description: Previous release commit (rc.5, rc.4, rc.3 or rc.2)
         required: true
         type: choice
         options:
+          - a50f3b88ef0fddcad0621966ba5d4a070d1c90fd
           - 48220296c68dc11a8d9946c36082a375dc362edf
           - cb641a7671291d94606fac7becb8856d5ea9884f
           - a09db111f8b7ab7a970fd389fbcdb680470e0131
-        default: 48220296c68dc11a8d9946c36082a375dc362edf
+        default: a50f3b88ef0fddcad0621966ba5d4a070d1c90fd
 
 permissions:
   contents: read

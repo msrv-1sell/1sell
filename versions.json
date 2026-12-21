@@ -1,5 +1,5 @@
 {
-  "release": "0.1.45-rc.5",
+  "release": "0.1.45-rc.6",
   "api": "0.1.45",
   "components": {
     "1sell-core": {
@@ -7,8 +7,8 @@
       "sha256": "c318e7a54504c7779349f11ef13080ef4e510fe4cfc8052d7f1c411ab7233021"
     },
     "1sell-admin": {
-      "commit": "fba441a4b68f50e2d7ff4ce174d18bb8c032b5c2",
-      "sha256": "97b20c1d4ca2c4cbc33892907cf63c41ae9f54b1336ae914641ae8f07fa5ace0"
+      "commit": "c71a9df990276b576a170f23607269e7877eb2a8",
+      "sha256": "35002c306b526bac6d1d47710b840c6fc53a2de72317cd239a804d5332db87f6"
     },
     "1sell-storefront": {
       "commit": "731fb539b70b162417b0ccd5bafb9e4a8c3d57f1",

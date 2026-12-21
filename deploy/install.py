@@ -51,6 +51,8 @@ UNFILTERED = "manual-v1"
 RESERVING = (UNFILTERED, MANUAL)
 # The previous, compatible manual build predates Core's direct-write filter.
 RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9"
+# rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
+RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
 LEGACY = "legacy-v1"
 
 
@@ -220,8 +222,8 @@ def release(cfg):
 def check_manual_build(cfg):
     mode = cfg.get(CHECKOUT)
     if mode in RESERVING:
-        expected = RC4_MANIFEST if mode == UNFILTERED else digest(LOCK)
-        require(digest(private(release(cfg) / "versions.json")) == expected,
+        allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, digest(LOCK)}
+        require(digest(private(release(cfg) / "versions.json")) in allowed,
                 "Unrecognized manual checkout build. Use the matching installer.")
 
 

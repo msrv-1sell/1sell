@@ -4,9 +4,9 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use [1sell v0.1.45-rc.5](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.5) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.5.md) before installing or upgrading from rc.4.
+**Testing preview.** Use 1sell v0.1.45-rc.6 only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.6.md) before installing or upgrading. Check [Releases](https://github.com/msrv-1sell/1sell/releases) first. If rc.6 is not listed yet, follow the [rc.5 instructions](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.5/README.md) instead.
 
-**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. An update from rc.4 keeps the selected mode. From rc.3 or rc.2 it keeps legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
+**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. An update from rc.5 or rc.4 keeps the selected mode. From rc.3 or rc.2 it keeps legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
 
 ## Install locally
 
@@ -16,12 +16,12 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download [1sell-installer-0.1.45-rc.5.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.5/1sell-installer-0.1.45-rc.5.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.5/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
+From the rc.6 release, download `1sell-installer-0.1.45-rc.6.tar.gz` and `SHA256SUMS` into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
-tar -xzf 1sell-installer-0.1.45-rc.5.tar.gz &&
-cd 1sell-0.1.45-rc.5
+tar -xzf 1sell-installer-0.1.45-rc.6.tar.gz &&
+cd 1sell-0.1.45-rc.6
 ```
 
 If you have already extracted the verified installer, open that directory. Check the `release` field in [`versions.json`](versions.json) before continuing.
@@ -29,7 +29,7 @@ If you have already extracted the verified installer, open that directory. Check
 ### From Git
 
 ```sh
-git clone --branch v0.1.45-rc.5 --single-branch https://github.com/msrv-1sell/1sell.git &&
+git clone --branch v0.1.45-rc.6 --single-branch https://github.com/msrv-1sell/1sell.git &&
 cd 1sell
 ```
 
@@ -49,7 +49,7 @@ Open `https://localhost:8443` for the storefront or `https://localhost:9443` for
 
 Open **Мастер запуска** (Setup guide) in the owner dashboard. Try **Центр расширений** (Extension center) or **Оформление витрины** (Storefront appearance). Both sections have an English interface. The [first-order walkthrough](docs/install.md#check-the-shop-before-the-first-order) works without a community membership, a purchase or a GitSell account.
 
-For optional extensions, use the 1sell platform filter in the [international GitSell.tech catalogue](https://gitsell.tech/catalog/?platform=1sell) or the [Russian GitSell.ru catalogue](https://gitsell.ru/?platform=1sell). The [1sell registry](https://github.com/msrv-1sell/1sell-registry) describes compatibility and capabilities. Check the extension's supported 1sell version, countries, permissions and installation instructions. Availability, price and download rights come from the listing in your region. Keep real providers disabled in this preview.
+For optional extensions, use the 1sell platform filter in the [international GitSell.tech catalogue](https://gitsell.tech/catalog/?platform=1sell) or the [Russian GitSell.ru catalogue](https://gitsell.ru/?platform=1sell). The [1sell registry](https://github.com/msrv-1sell/1sell-registry) describes compatibility and capabilities. Check the extension's supported 1sell version, countries, permissions and installation instructions. Availability, price and download rights come from the listing in your region. The [paid connector guide](docs/install.md#paid-connectors) explains how to check prices and access for Ozon, Wildberries and Yandex Market. Keep real providers disabled in this preview.
 
 ## Source code
 
