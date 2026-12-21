@@ -90,3 +90,15 @@ A fresh installation reserves stock for storefront orders. Before upgrading an e
 4. If the seller disables confirmation before packing, they can record receipt later. An expired unpaid reservation prevents both packing and confirmation. Simulate all payments and refunds. There is no banking connection.
 
 Changing the settings or taking the first reserved order restricts rollback. For another clean trial, use a separate installation and retain the original data.
+
+## Paid connectors
+
+Installing 1sell and placing a first order require no purchase. In the dashboard open **Интеграции** (Integrations) → **Центр расширений** (Extension center) → **Каталог** (Catalog). Choose a country and find the marketplace. Check compatibility and permissions. If the card links to GitSell, review availability, duration and the supplier’s separate terms there. A listing may remain visible while sales are closed.
+
+- Ozon, Wildberries and Yandex Market each use a separate connector. If the purchase terms cover all your own shops, verify ownership of each with the supplier. Each installation and shop pair needs its own permission to run within the purchase term.
+- Run `./install.sh identity` from the installation directory. The first call creates a persistent identifier. Send the verified supplier the `installation_id` and shop ID (initially `default`) through a trusted channel. The same shop name on another server does not identify this installation. Keep your local files private.
+- Downloading the package alone does not grant permission to run it. Compare its version and SHA-256 with the delivery receipt. Use a separate worker following the supplier’s instructions. A valid entitlement and a current license revocation list are required. Stop if verification is unavailable. Keep external integrations disabled in rc.4.
+
+## Storefront themes
+
+Choose **Storefront catalog** in the extension center or open **Оформление витрины** (Storefront appearance) from the dashboard. Previewing a design leaves the live site unchanged. The standard design is sufficient for a first order. Studio Pro requires a separate signed entitlement to the chosen version. A connector license does not cover it. The [template guide](storefront-templates.md) explains verification, import, publication and recovery.
