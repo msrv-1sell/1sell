@@ -2,6 +2,8 @@ English · [Русский](install.ru.md) · [1sell](../README.md)
 
 # First installation
 
+Use this preview only for isolated tests with synthetic data. You can run your first store without buying an extension, joining a community, signing up for GitSell or connecting an external service. This version uses the dashboard sections below for manual setup. The owner sign-in, product editor and checkout use Russian labels. The integrations and appearance pages also support English.
+
 ## Prepare a Linux host
 
 - Install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) 2.24 or newer. Run `docker compose version` to check the plugin. Use a trusted account with access to Docker. [Docker's post-installation guide](https://docs.docker.com/engine/install/linux-postinstall/)
@@ -13,11 +15,14 @@ English · [Русский](install.ru.md) · [1sell](../README.md)
 Run these commands from the directory containing `install.sh`. No environment variables are required for the local setup. Run `./install.sh` again to start an installed instance of the same version.
 
 ```sh
-./install.sh verify-sources
+./install.sh verify-sources &&
+./install.sh check-config &&
 ./install.sh
 ```
 
 Source verification checks the public archives against [`versions.json`](../versions.json) and can run without Docker. Building on a fresh machine needs access to GitHub, Docker Hub, npm, PyPI and system package repositories. Wait for the installer to finish successfully. Core, the worker and scheduler, the storefront, the dashboard and the ingress run alongside PostgreSQL and Redis. The installer runs database migrations before starting the store. `./install.sh compose ps` shows service state.
+
+For a first test, keep the default owner email. If you change `OWNER_EMAIL`, use a valid address such as `owner@example.com`. Core rejects the `.invalid` domain. The `check-config` command checks settings and the certificate without starting services. Make sure both ports are free before installing.
 
 | Local URL | Purpose |
 | --- | --- |
@@ -58,10 +63,19 @@ On a first installation, you can also set `COMPOSE_PROJECT_NAME` to isolate the 
 
 Open the seller dashboard and sign in with the email and password in `.local/owner.json` (owner-only, mode `0600`). The default email is `owner@example.com`. The account owns the initial store, `default`. Keep the installer-owned `.local/owner.json` in place for password rotation. `.local/state.json` and `.local/tls/server.key` also contain private material. Keep `.local` protected and outside version control. See [Password and TLS maintenance](operations.md#password-and-tls-maintenance).
 
-## Publish a product and place a test order
+Choose **Войти по паролю** (Sign in with password). No email code is needed. Confirm you see `default` and **Владелец** (Owner). If you are in another shop or have a staff role, stop and check your access. Keep passwords and local installation files out of support requests.
 
-1. In the dashboard, open **Каталог** (Catalogue), then **Добавить товар или обновить по внешнему ID** (Add or update a product). Enter a unique external ID and title. Fill in **SKU**, **Цена в рублях** (price in roubles) and **Остаток, шт.** (stock). Choose **Сохранить товар** (Save product) to make the offer available on the storefront.
-2. In a separate browser session, add the product to the cart and open checkout. Complete the name, email and address fields with test data and choose **Создать заказ** (Create order). Leave payment buttons alone. The local checkout can record the order without a payment or a carrier request.
-3. Open Orders in the dashboard. Find the order and compare the product, quantity, total and status with the checkout result. This confirms that the storefront and dashboard are using the same store.
+## Check the shop before the first order
 
-Before opening the store to buyers, verify [backup and recovery](operations.md).
+1. Review **Доставка и условия продажи** (Delivery and sales terms) in the correct shop. Leave the terms unpublished. Do not enter real business details or choose **Опубликовать условия продажи** (Publish sales terms).
+2. In **Каталог** (Catalog), expand **Добавить товар или обновить по внешнему ID** (Add or update by external ID). In an empty shop use `mug-01` for **Внешний ID**, `Mug` for **Название** (Name), `MUG-01` for **SKU**, `125` for **Цена в рублях** (Price in roubles) and `10` for **Остаток, шт.** (Stock). Fill in all three offer fields and choose **Сохранить товар** (Save product). The test storefront immediately lists the offer. Reusing an external ID can update an existing item.
+3. Open **Интеграции** (Integrations). Under **Язык интерфейса** choose English and press **Показать** (Show results). Check that YooKassa and CDEK both show **Disabled** under **Shop test profiles**. Do not enter provider keys. Set Country to Russia, Category to Shipping, search for `cdek`, select **Compatible versions only** and choose **Show results**. A listing describes the profile version and compatibility. It does not install software or confirm a license, a configured profile or a successful exchange.
+4. Open **Storefront catalog**, also accessible from **Оформление витрины** (Storefront appearance) on the dashboard. Preview Starter Basic and close the preview with Escape. Keep the default appearance. Previewing a layout does not publish changes. Studio Pro requires a [separate entitlement](storefront-templates.md). The installer does not include one.
+5. Use **Back to shop**. You can revisit these sections after signing in again. External extensions, GitSell links and third-party accounts are optional.
+
+## Reconcile one test order
+
+1. In a separate browser session, open `https://localhost:8443/`, find Mug and add it to the cart. Set the quantity to two and confirm the total is 250 RUB. If the item is missing, check its SKU, price and positive stock in the dashboard before adding another product.
+2. Select **Перейти к оформлению** (Checkout). Enter a synthetic name, email and address. Use **Ввести адрес вручную** (Enter address manually) if needed. Click **Создать заказ** (Create order) once. Record the order number and check that the cart is empty. Leave payment buttons alone. External shipping and payment processing are disabled.
+3. Under **Заказы** (Orders) in the dashboard, expand the matching row and select **Открыть заказ** (Open order). Check the status **Новый** (New), SKU, two units at 125 RUB each and a total of 250 RUB. If the confirmation was lost, check this list first. Resolve an uncertain outcome before submitting anything again.
+4. Sign in again and check the same order after an isolated [backup and recovery test](operations.md). A successful test does not establish readiness to accept real orders.

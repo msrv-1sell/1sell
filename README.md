@@ -45,7 +45,9 @@ Open `https://localhost:8443` for the storefront or `https://localhost:9443` for
 
 ## Find extensions
 
-Use the 1sell platform filter in the [international GitSell.tech catalogue](https://gitsell.tech/catalog/?platform=1sell) or the [Russian GitSell.ru catalogue](https://gitsell.ru/?platform=1sell). The [1sell registry](https://github.com/msrv-1sell/1sell-registry) describes compatibility and capabilities. Check the extension's supported 1sell version, countries, permissions and installation instructions. Availability, price and download rights come from the listing in your region. Install a compatible version using the publisher's instructions once the required services are configured.
+Start in the dashboard under **Интеграции** (Integrations) or **Оформление витрины** (Storefront appearance). Both sections have an English interface. The [first-order walkthrough](docs/install.md#check-the-shop-before-the-first-order) works without a community membership, a purchase or a GitSell account.
+
+For optional extensions, use the 1sell platform filter in the [international GitSell.tech catalogue](https://gitsell.tech/catalog/?platform=1sell) or the [Russian GitSell.ru catalogue](https://gitsell.ru/?platform=1sell). The [1sell registry](https://github.com/msrv-1sell/1sell-registry) describes compatibility and capabilities. Check the extension's supported 1sell version, countries, permissions and installation instructions. Availability, price and download rights come from the listing in your region. Keep real providers disabled in this preview.
 
 ## Source code
 

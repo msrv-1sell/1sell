@@ -45,6 +45,9 @@ DIAGNOSTICS = {
     b"browser origin": "BROWSER_ORIGIN_OR_JS",
     b"unexpected SaaS": "UNEXPECTED_SAAS",
     b"unexpected hosted": "UNEXPECTED_HOSTED_URL",
+    b"Owner validation failed.": "OWNER_VALIDATION",
+    b"extension check": "EXTENSION_CHECK",
+    b"browser contacted an external service": "UNEXPECTED_EXTERNAL_SERVICE",
     b"seller order": "SELLER_ORDER",
     b"TimeoutError": "TIMEOUT",
 }
@@ -71,6 +74,8 @@ def run(code, *command):
     for line in proc.stderr.splitlines():
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
+        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(PROFILES|FILTERS|GALLERY|VERIFIED)", line):
+            print(f"CHECK {line.decode('ascii')}", flush=True)
         if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
                          rb"RESUME_AFTER_RESTORE|VERIFY_ROLLBACK)", line) or line in TEMPLATE_FAILURES):
             print(f"CHECK {line.decode('ascii')}", flush=True)

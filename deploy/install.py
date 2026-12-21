@@ -676,11 +676,31 @@ def active():
     return cfg
 
 
-def new_owner():
+def owner_email():
     email = os.getenv("OWNER_EMAIL", "owner@example.com")
-    require(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}", email)
-            and len(email) <= 254, "Set a valid OWNER_EMAIL.")
-    return {"email": email, "password": secrets.token_urlsafe(36)}
+    local, _, domain = email.partition("@")
+    require(len(email) <= 254 and 0 < len(local) <= 64
+            and re.fullmatch(r"[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*", local)
+            and re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", domain)
+            and domain.lower().rsplit(".", 1)[-1] not in {"invalid", "localhost", "local", "test"},
+            "Set a valid OWNER_EMAIL. Use owner@example.com for a disposable test.")
+    return email
+
+
+def verify_owner(cfg, owner):
+    # Use the exact bootstrap parser in the pinned image before writing the
+    # installation identity or creating volumes. No network, mounts or logs.
+    with tempfile.TemporaryFile(dir=HOME) as src:
+        src.write(json.dumps(owner).encode())
+        src.seek(0)
+        try:
+            docker("run", "--rm", "-i", "--network", "none", "--pull", "never",
+                   "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                   "--log-driver", "none", "--entrypoint", "python",
+                   f"{cfg['PROJECT']}-core:{cfg['BUILD_ID']}", "-B", "-c",
+                   "from bootstrap.owner import read_credentials; read_credentials()", data=src)
+        except Failure:
+            raise Failure("Owner validation failed. Check OWNER_EMAIL and the local Core image.") from None
 
 
 def copy_settings(copy, replacement=None):
@@ -725,7 +745,7 @@ def deploy(action, old, copy=None, replacement=None):
         empty_project(cfg)
         if not copy:
             require(not OWNER.exists() and not TLS.exists(), "Found unpaired local files. Recover before installing.")
-            owner = new_owner()
+            owner = {"email": owner_email(), "password": secrets.token_urlsafe(36)}
             # Stage credentials so even an interrupted download leaves no partial identity.
             require(replacement, "Missing first-install staging directory.")
             configure_tls(cfg, replacement)
@@ -751,6 +771,7 @@ def deploy(action, old, copy=None, replacement=None):
         cfg["BUILD_ID"] = secrets.token_hex(8)
         prepare(cfg)
         if not old and not copy:
+            verify_owner(cfg, owner)
             directory(TLS)
             for name in ("server.crt", "server.key"):
                 write(TLS / name, (replacement / name).read_bytes())
@@ -829,6 +850,7 @@ def renew(cfg):
 
 def check_config():
     global HOME
+    owner_email()
     with tempfile.TemporaryDirectory(dir=HOME) as temp:
         original = HOME
         try:
@@ -920,6 +942,8 @@ def main():
         info(f"Storefront https://{cfg['STORE_HOST']}:{cfg['STORE_PORT']}/")
         info(f"Dashboard https://{cfg['SELLER_HOST']}:{cfg['SELLER_PORT']}/")
         info("Protect the owner credentials in .local/owner.json.")
+        if action == "install":
+            info("See docs/install.md (English) or docs/install.ru.md (Русский) for first steps.")
 
 
 if __name__ == "__main__":

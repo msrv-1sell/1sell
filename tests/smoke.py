@@ -143,6 +143,65 @@ def checkout(page, title):
     return order["id"]
 
 
+def extension_check(page, origin, width):
+    """Browse the local registry and preview a layout without publishing or connecting."""
+    writes = []
+
+    def observe(request):
+        if request.method not in {"GET", "HEAD"}:
+            writes.append(request.method)
+
+    def fits():
+        require(page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+                "extension check layout")
+
+    page.set_viewport_size({"width": width, "height": 900})
+    page.on("request", observe)
+    print(f"EXTENSIONS_{width}_PROFILES", file=sys.stderr, flush=True)
+    page.get_by_role("link", name="Интеграции", exact=True).press("Enter")
+    page.get_by_role("heading", name="Интеграции", exact=True).wait_for()
+    require(page.locator(".integration-profiles dd").all_inner_texts() == ["Выключен"] * 2,
+            "extension check RU profiles")
+    fits()
+    print(f"EXTENSIONS_{width}_FILTERS", file=sys.stderr, flush=True)
+    form = page.locator("form.integration-filters")
+    form.locator('input[name="q"]').fill("cdek")
+    form.locator('select[name="country"]').select_option("RU")
+    form.locator('select[name="category"]').select_option("shipping")
+    form.locator('select[name="lang"]').select_option("en")
+    form.locator('input[name="compatible"]').check()
+    form.get_by_role("button", name="Показать", exact=True).press("Enter")
+    page.get_by_role("heading", name="Integrations", exact=True).wait_for()
+    require(page.locator(".integration-profiles dd").all_inner_texts() == ["Disabled"] * 2
+            and page.locator(".integration-card").count() == 1
+            and "Versions are compatible" in page.get_by_role("article", name="CDEK", exact=True).inner_text(),
+            "extension check EN filters or profiles")
+    fits()
+    print(f"EXTENSIONS_{width}_GALLERY", file=sys.stderr, flush=True)
+    page.get_by_role("link", name="Storefront catalog", exact=True).press("Enter")
+    page.get_by_role("heading", name="Storefront appearance", exact=True).wait_for()
+    for locale, template, paid in (("en", "Preview · Starter Basic", "Preview · Studio Pro"),
+                                    ("ru", "Предпросмотр · Базовая витрина", "Предпросмотр · Студия Про")):
+        page.locator(f'main[lang="{locale}"]').wait_for()
+        fits()
+        for label, selectable in ((template, True), (paid, False)):
+            page.get_by_role("button", name=label, exact=True).press("Enter")
+            dialog = page.get_by_role("dialog")
+            dialog.wait_for()
+            require(dialog.locator("button.appearance-primary").count() == int(selectable),
+                    "extension check template access")
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="hidden")
+        if locale == "en":
+            page.locator('a[lang="ru"]').press("Enter")
+    page.get_by_role("link", name="К магазину", exact=True).press("Enter")
+    page.wait_for_url(origin + "/shops/default")
+    page.locator("#orders").wait_for()
+    page.remove_listener("request", observe)
+    require(not writes, "extension check attempted to write")
+    print(f"EXTENSIONS_{width}_VERIFIED", file=sys.stderr, flush=True)
+
+
 def browser(store, admin, state, owner, *, create=False):
     from playwright.sync_api import sync_playwright
 
@@ -160,8 +219,15 @@ def browser(store, admin, state, owner, *, create=False):
         for port in ((admin, store) if create else (store, admin)):
             origin = f"https://localhost:{port}"
             context = chrome.new_context(service_workers="block")
-            context.route("**/*", lambda route: route.continue_()
-                          if route.request.url.startswith(origin + "/") else route.abort())
+            external = []
+
+            def local_only(route):
+                if route.request.url.startswith(origin + "/"):
+                    return route.continue_()
+                external.append(True)
+                route.abort()
+
+            context.route("**/*", local_only)
             page = context.new_page()
             page.on("pageerror", lambda _: errors.append("js"))
             require(page.goto(origin + "/").ok, "browser load")
@@ -179,6 +245,8 @@ def browser(store, admin, state, owner, *, create=False):
                 require("https://seller.1sell.ru/mcp" not in page.content(),
                         "unexpected hosted MCP address")
                 if create:
+                    for width in (390, 1440):
+                        extension_check(page, origin, width)
                     form = page.locator("#catalog form").filter(has=page.locator('input[name="sku"]'))
                     form.locator("xpath=..").locator("summary").click()
                     fields = {"external_id": state["sample"], "title": title,
@@ -202,6 +270,7 @@ def browser(store, admin, state, owner, *, create=False):
                 if create:
                     state["order"] = checkout(page, title)
             require(page.url.startswith(origin + "/") and not errors, "browser origin or JavaScript failure")
+            require(not external, "browser contacted an external service")
             context.close()
         chrome.close()
 
