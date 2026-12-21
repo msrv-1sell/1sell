@@ -4,9 +4,7 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use 1sell v0.1.45-rc.2 only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [preview notes](docs/preview-0.1.45-rc.2.md) before upgrading from rc.1.
-
-Use the commands below once `v0.1.45-rc.2` appears in [Releases](https://github.com/msrv-1sell/1sell/releases). Until then, [v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) is available with its own instructions.
+**Testing preview.** Use [1sell v0.1.45-rc.2](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.2) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [preview notes](docs/preview-0.1.45-rc.2.md) before upgrading from rc.1.
 
 ## Install locally
 
@@ -16,7 +14,7 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download **1sell-installer-0.1.45-rc.2.tar.gz** and **SHA256SUMS** from the same release into an empty directory. These checksums cover the installer asset. Run the following commands there and stop if verification fails.
+Download [1sell-installer-0.1.45-rc.2.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.2/1sell-installer-0.1.45-rc.2.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.2/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
