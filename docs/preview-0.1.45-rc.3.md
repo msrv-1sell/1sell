@@ -8,7 +8,14 @@ The seller dashboard opens on a shop overview. The owner can follow six setup st
 
 The extension center lists connectors and storefront designs. Switch between Russian and English, check compatibility and inspect the shop's settings separately. The existing integrations and appearance pages remain available. No GitSell account, community membership, purchase or provider key is needed for the [first order](install.md#check-the-shop-before-the-first-order). The main dashboard, setup guide and checkout use Russian labels.
 
-Check each order in the seller dashboard, especially after a lost response. Keep the original tab open. A reload or a new form may start a different order. External providers, payments, email and AI remain disabled. A preview or a compatible version does not prove that a provider is connected.
+## Limits of the self-hosted preview
+
+- Orders do not reserve stock. In a test with one unit left, the shop accepted orders from two different buyers. Do not rely on the displayed stock to prevent overselling.
+- Publishing the seller’s business details and terms through the owner API requires SaaS mode. The self-hosted setup guide cannot publish them.
+- If the checkout response is lost, retry only in the same open form. In the tested form, retries reused both the original order ID and the request key. Reloading, closing the tab or opening a new form can create a second order. Check the original order in the seller dashboard before starting again. Do not assume the storefront links the order to a signed-in buyer’s account.
+- **API clients.** With Core `3848652`, an `Idempotency-Key` alone is insufficient for a direct `POST /orders` retry. Without a stable `id`, a guest retry can create another order and a signed-in buyer can receive HTTP 500. Keep both identifiers and the entire request unchanged. Check the order with the seller before retrying.
+
+External providers, payments, email and AI remain disabled. A preview or a compatible version does not prove that a provider is connected.
 
 ## Upgrade and return
 
@@ -26,7 +33,14 @@ Returning to rc.1 requires a guarded schema change from 0085 to 0084. Any hostin
 
 Центр расширений объединяет коннекторы и оформление витрин. Выберите русский или английский язык, сверьте совместимость и отдельно проверьте настройки магазина. Сохранены прежние страницы интеграций и оформления. Для [первого заказа](install.ru.md#проверьте-магазин-до-первого-заказа) не нужны аккаунт GitSell, участие в сообществе, покупка или ключ провайдера.
 
-Сверяйте заказы в кабинете продавца, особенно при потере ответа. Оставьте исходную вкладку открытой. После перезагрузки или открытия новой формы может появиться другой заказ. Внешние провайдеры, оплата, почта и ИИ выключены. Предпросмотр и совместимость версий не подтверждают подключение сервиса.
+### Ограничения самостоятельной установки
+
+- Заказ не резервирует товар. В проверке при остатке в одну штуку магазин принял заказы от двух разных покупателей. Показанный остаток не защищает от продажи товара сверх запаса.
+- Публикация реквизитов и условий продавца через API владельца требует режима SaaS. В самостоятельной установке мастер не публикует эти сведения.
+- Если ответ при оформлении потерялся, повторите отправку только в той же открытой форме. В проверенной форме при повторе сохранились и номер заказа, и ключ запроса. После перезагрузки, закрытия вкладки или открытия новой формы может появиться второй заказ. Перед новым оформлением сверьте исходный заказ в кабинете продавца. Не рассчитывайте, что витрина привяжет заказ к учётной записи вошедшего покупателя.
+- **Разработчикам.** В Core `3848652` для повтора прямого `POST /orders` недостаточно одного `Idempotency-Key`. Без постоянного `id` повтор гостя может создать второй заказ, а вошедший покупатель может получить HTTP 500. Сохраните оба идентификатора и все данные запроса. Перед повтором уточните у продавца, поступил ли заказ.
+
+Внешние провайдеры, оплата, почта и ИИ выключены. Предпросмотр и совместимость версий не подтверждают подключение сервиса.
 
 ### Обновление и возврат
 
