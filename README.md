@@ -4,9 +4,9 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** [1sell v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) is for local testing with synthetic data. See the [preview notes](docs/preview-0.1.45-rc.1.md). This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled.
+**Testing preview.** Use 1sell v0.1.45-rc.2 only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [preview notes](docs/preview-0.1.45-rc.2.md) before upgrading from rc.1.
 
-Choose a published build from [Releases](https://github.com/msrv-1sell/1sell/releases). The [0.1.45-rc.2 candidate notes](docs/preview-0.1.45-rc.2.md) cover the database change and rollback checks.
+Use the commands below once `v0.1.45-rc.2` appears in [Releases](https://github.com/msrv-1sell/1sell/releases). Until then, [v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) is available with its own instructions.
 
 ## Install locally
 
@@ -16,12 +16,20 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download the installer archive and its `SHA256SUMS` from the release linked above. Run `sha256sum --check SHA256SUMS` in the download directory and confirm the installer archive reports `OK` before extracting it. Open the extracted directory. If you already extracted a verified installer archive, use that directory. The `release` field in its [`versions.json`](versions.json) identifies the copy.
+Download **1sell-installer-0.1.45-rc.2.tar.gz** and **SHA256SUMS** from the same release into an empty directory. These checksums cover the installer asset. Run the following commands there and stop if verification fails.
+
+```sh
+sha256sum --check SHA256SUMS &&
+tar -xzf 1sell-installer-0.1.45-rc.2.tar.gz &&
+cd 1sell-0.1.45-rc.2
+```
+
+If you have already extracted the verified installer, open that directory. Check the `release` field in [`versions.json`](versions.json) before continuing.
 
 ### From Git
 
 ```sh
-git clone --branch v0.1.45-rc.1 --single-branch https://github.com/msrv-1sell/1sell.git
+git clone --branch v0.1.45-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git &&
 cd 1sell
 ```
 
@@ -30,7 +38,8 @@ cd 1sell
 Run these commands from the extracted archive or the Git checkout.
 
 ```sh
-./install.sh verify-sources
+./install.sh verify-sources &&
+./install.sh check-config &&
 ./install.sh
 ```
 
