@@ -72,7 +72,11 @@ def run(code, *command):
     print(f"RUN {code}", flush=True)
     proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
     for line in proc.stderr.splitlines():
-        if line in {b"ORDER_RESPONSE_LOST", b"ORDER_REPLAY_MATCHED", b"SELLER_NEW_PRODUCT", b"SELLER_ORDER_DETAIL"}:
+        if line in {
+            b"ORDER_UNPAID", b"ORDER_SUBMIT", b"ORDER_RESPONSE_LOST", b"ORDER_REPLAY_MATCHED",
+            b"SELLER_NEW_PRODUCT", b"SELLER_PRODUCT_FORM", b"SELLER_PRODUCT_ROW",
+            b"SELLER_CATALOG", b"SELLER_ORDER_DETAIL",
+        }:
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
@@ -107,7 +111,9 @@ def install():
     run("SOURCES", INSTALL, "verify-sources")
     run("INSTALL", INSTALL)
     original = owner()
-    run("PRODUCT_ORDER", *SMOKE, "--create", "--browser")
+    flow = os.environ.get("CHECKOUT_FLOW")
+    check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
+    run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", *(["--retry"] if flow == "retry" else []))
     media("WRITE_MEDIA", write=True)
     run("REPEAT_INSTALL", INSTALL)
     check(owner() == original, "SAME_PASSWORD")

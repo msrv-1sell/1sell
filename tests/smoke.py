@@ -77,8 +77,8 @@ def place_order(port, state):
     return order_id
 
 
-def checkout(page, title):
-    """Lose one acknowledged response and let the guest retry through the same form."""
+def checkout(page, title, *, retry):
+    """Use the guest form, optionally losing one response before it reaches the app."""
     orders = []
     clears = []
     failures = []
@@ -108,6 +108,32 @@ def checkout(page, title):
     row.locator(".cart-item-total").filter(has_text="250").wait_for()
     page.get_by_role("link", name="Перейти к оформлению").click()
     page.locator(".checkout-item-row").filter(has_text=title).filter(has_text="x 2").wait_for()
+    if retry:
+        # cross-fetch captures the native fetch when the storefront modules load.
+        # Drop one successful response before the app can process it. Only the guest
+        # form can trigger another request.
+        page.add_init_script("""(() => {
+          if (location.pathname !== '/checkout') return;
+          let lost = false;
+          const original = window.fetch;
+          window.fetch = async (...args) => {
+            const response = await original.apply(window, args);
+            if (!lost && response.status === 201 && new URL(response.url).pathname === '/api/orders') {
+              lost = true;
+              await response.arrayBuffer();
+              throw new TypeError('Failed to fetch');
+            }
+            return response;
+          };
+        })();""")
+    # A query parameter from a redirect cannot establish payment.
+    require(page.goto(page.url.split("?", 1)[0] + "?paid=1").ok, "guest checkout after redirect")
+    page.locator(".checkout-item-row").filter(has_text=title).filter(has_text="x 2").wait_for()
+    checkout_text = page.locator(".checkout").inner_text()
+    require(not any(label in checkout_text for label in (
+        "Создать платёж", "Подтвердить оплату", "Оплата через провайдера", "Оплата подтверждена",
+    )), "guest checkout dev payment")
+    print("ORDER_UNPAID", file=sys.stderr, flush=True)
     page.locator("#checkout-name").fill("Test Buyer")
     page.locator("#checkout-email").fill("buyer@example.com")
     page.get_by_text("Загрузка конфигурации адреса...", exact=True).wait_for(state="hidden")
@@ -118,53 +144,57 @@ def checkout(page, title):
                          ("Индекс", "000000"), ("Страна", "RU")):
         page.get_by_placeholder(field, exact=True).fill(value)
 
-    # Simulate the app losing one response after the real HTTPS request
-    # succeeded. The retry must come from the original form, not the test.
-    page.evaluate("""() => {
-      const original = window.fetch;
-      window.fetch = async (...args) => {
-        const response = await original.apply(window, args);
-        if (response.status === 201 && new URL(response.url).pathname === '/api/orders') {
-          window.fetch = original;
-          throw new TypeError('Failed to fetch');
-        }
-        return response;
-      };
-    }""")
-
-    def submit_order():
+    def submit_order(label):
         with page.expect_response(lambda r: r.request.method == "POST"
                                   and urlsplit(r.url).path == "/api/orders") as placed:
-            page.get_by_role("button", name="Создать заказ", exact=True).press("Enter")
+            page.get_by_role("button", name=label, exact=True).press("Enter")
         require(placed.value.status == 201, "guest order submission")
         return placed.value
 
-    first = submit_order()
-    page.locator('.checkout [role="alert"]').wait_for()
-    require(orders == [201] and not clears, "guest order before retry")
-    print("ORDER_RESPONSE_LOST", file=sys.stderr, flush=True)
-    second = submit_order()
-    order = second.json()
-    require(first.request.post_data == second.request.post_data and first.json()["id"] == order["id"],
-            "guest order retry identity")
-    print("ORDER_REPLAY_MATCHED", file=sys.stderr, flush=True)
+    print("ORDER_SUBMIT", file=sys.stderr, flush=True)
+    first = submit_order("Создать заказ")
+    if retry:
+        page.locator('.checkout [role="alert"]').filter(has_text="Ответ о создании заказа не получен").wait_for()
+        require(orders == [201] and not clears
+                and page.get_by_role("button", name="Создать заказ", exact=True).count() == 0,
+                "guest order before retry")
+        print("ORDER_RESPONSE_LOST", file=sys.stderr, flush=True)
+        second = submit_order("Проверить отправку заказа")
+        order = second.json()
+        require(first.request.post_data == second.request.post_data
+                and first.request.post_data_json["id"] == order["id"], "guest order retry identity")
+        page.get_by_role("heading", name="Заказ уже создан", exact=True).wait_for()
+        page.get_by_text("Корзина сохранена.", exact=False).wait_for()
+        page.get_by_role("link", name="Открыть заказ", exact=True).press("Enter")
+        print("ORDER_REPLAY_MATCHED", file=sys.stderr, flush=True)
+    else:
+        order = first.json()
     require(order["status"] == "new" and order["total"] == 250
             and re.fullmatch(r"web-[a-zA-Z0-9-]+", order["id"]), "guest order response")
     receipt = page.get_by_role("heading", name=f'Заказ №{order["id"]} принят', exact=True)
     receipt.or_(page.get_by_text("Заказ недоступен.", exact=True)).first.wait_for()
-    require(not failures and clears == [204] and receipt.is_visible()
+    require(not failures and clears == ([] if retry else [204]) and receipt.is_visible()
             and page.get_by_text(re.compile(r"^Сумма 250,00\s*₽$")).is_visible()
             and "Ошибка при очистке корзины" not in page.locator("body").inner_text(),
             "guest order receipt or cart cleanup")
     cart_link.click()
     page.wait_for_url("**/cart")
-    # The first render can be empty before hydration. Require a fresh empty server cart.
+    # The first render can be empty before hydration. Check the fresh server state.
     with page.expect_response(lambda r: r.request.method == "GET"
                               and urlsplit(r.url).path == "/api/cart") as cart:
         page.reload()
-    require(cart.value.ok and cart.value.json()["items"] == [], "guest cart after order")
-    page.get_by_text("Корзина пуста", exact=True).wait_for()
-    require(orders == [201, 201] and not failures, "guest order duplicate or API error")
+    require(cart.value.ok, "guest cart after order")
+    items = cart.value.json()["items"]
+    if retry:
+        item, = items
+        line, = first.request.post_data_json["items"]
+        require(item["qty"] == 2 and item["offer_id"] == line["offer_id"], "guest cart after retry")
+        row.get_by_role("spinbutton").wait_for()
+        require(row.get_by_role("spinbutton").input_value() == "2", "guest cart quantity after retry")
+    else:
+        require(items == [], "guest cart cleanup")
+        page.get_by_text("Корзина пуста", exact=True).wait_for()
+    require(orders == ([201, 201] if retry else [201]) and not failures, "guest order duplicate or API error")
     return order["id"]
 
 
@@ -184,12 +214,14 @@ def extension_check(page, origin, width):
     page.on("request", observe)
     print(f"EXTENSIONS_{width}_WIZARD", file=sys.stderr, flush=True)
     overview = page.locator("#overview")
+    page.locator(".shop-menu[data-shop-ready]").wait_for(state="attached")
     overview.get_by_role("link", name="Начать настройку", exact=True).press("Enter")
     steps = page.locator("#first-steps")
     steps.get_by_role("heading", name="Товары", exact=True).wait_for()
     for title in ("Реквизиты", "Товары", "Витрина", "Оплата и доставка", "Проверка заказа", "Проверка перед запуском"):
         steps.get_by_role("link", name=title, exact=True).press("Enter")
         steps.get_by_role("heading", name=title, exact=True).wait_for()
+        page.locator(".shop-menu[data-shop-ready]").wait_for(state="attached")
         fits()
     steps.get_by_role("link", name="Закрыть мастер", exact=True).press("Enter")
     overview.wait_for()
@@ -252,7 +284,7 @@ def extension_check(page, origin, width):
     print(f"EXTENSIONS_{width}_VERIFIED", file=sys.stderr, flush=True)
 
 
-def browser(store, admin, state, owner, *, create=False):
+def browser(store, admin, state, owner, *, create=False, retry=False):
     from playwright.sync_api import sync_playwright
 
     # Trust only the generated certificate's public key in this browser.
@@ -300,8 +332,11 @@ def browser(store, admin, state, owner, *, create=False):
                     form = page.locator("#catalog form").filter(has=page.locator('input[name="sku"]'))
                     print("SELLER_NEW_PRODUCT", file=sys.stderr, flush=True)
                     page.locator("#overview").get_by_role("link", name="Начать настройку", exact=True).press("Enter")
+                    page.locator("#first-steps").get_by_role("heading", name="Товары", exact=True).wait_for()
+                    page.locator(".shop-menu[data-shop-ready]").wait_for(state="attached")
                     page.locator("#first-steps").get_by_role("link", name="Добавить товар", exact=True).press("Enter")
                     form.wait_for()
+                    print("SELLER_PRODUCT_FORM", file=sys.stderr, flush=True)
                     fields = {"external_id": state["sample"], "title": title,
                               "sku": state["sample"], "price": "125", "stock": "10"}
                     for name, value in fields.items():
@@ -309,10 +344,13 @@ def browser(store, admin, state, owner, *, create=False):
                     form.locator('button[type="submit"]').click()
                 page.locator("#catalog th").filter(has_text=title).wait_for(state="attached")
                 if create:
+                    print("SELLER_PRODUCT_ROW", file=sys.stderr, flush=True)
                     page.get_by_role("link", name="Вернуться к шагу мастера", exact=True).press("Enter")
                     page.locator("#first-steps").get_by_text("Товары добавлены", exact=True).wait_for()
                 page.locator('.shop-navigation a[href="#catalog"]').press("Enter")
                 page.locator("#catalog th").filter(has_text=title).wait_for()
+                if create:
+                    print("SELLER_CATALOG", file=sys.stderr, flush=True)
                 if not create:
                     print("SELLER_ORDER_DETAIL", file=sys.stderr, flush=True)
                     page.locator('.shop-navigation a[href="#orders"]').press("Enter")
@@ -328,7 +366,7 @@ def browser(store, admin, state, owner, *, create=False):
             else:
                 page.locator("#catalog").get_by_text(title, exact=True).first.wait_for()
                 if create:
-                    state["order"] = checkout(page, title)
+                    state["order"] = checkout(page, title, retry=retry)
             require(page.url.startswith(origin + "/") and not errors, "browser origin or JavaScript failure")
             require(not external, "browser contacted an external service")
             context.close()
@@ -341,7 +379,9 @@ def main():
     for name in ("create", "verify", "mark"):
         mode.add_argument("--" + name, action="store_const", const=name, dest="action")
     parser.add_argument("--browser", action="store_true", help="use Playwright Chromium for UI checks")
+    parser.add_argument("--retry", action="store_true", help="lose the checkout response and retry the same order")
     args = parser.parse_args()
+    require(not args.retry or (args.browser and args.action == "create"), "use --retry with --create --browser")
     action = args.action
     if args.browser and action == "mark":
         parser.error("--browser is for --create and --verify")
@@ -369,7 +409,7 @@ def main():
         state = {"sample": secrets.token_hex(8)}
         if args.browser:
             seller("empty", state, owner)
-            browser(store, admin, state, owner, create=True)
+            browser(store, admin, state, owner, create=True, retry=args.retry)
             state["product"] = seller("inspect", state, owner)
         else:
             state["product"] = seller("create", state, owner)

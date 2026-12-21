@@ -7,12 +7,12 @@
       "sha256": "0a2252f2e40c7ee30d54dc7429ffd1bc42de18b58212206a50dd7d2abc39f325"
     },
     "1sell-admin": {
-      "commit": "fe3225b59d41483e47d066c1601783b51c929571",
-      "sha256": "f6fed60191a1ce8203fbbc756f418ed2c5c7a5cd11dba947fba28d67e7a3c2bb"
+      "commit": "f54097123d6db758a4c99529384229369be88d00",
+      "sha256": "ee1db028600af87fe59bcee0ae05e165dc78897aae86dc3e91fba4e04529e265"
     },
     "1sell-storefront": {
-      "commit": "90a0cc787214937148061df3bae779b4c05ce60b",
-      "sha256": "2f2360fccb4a34c5cef6b271100f1dfc90f733db5ee3fe866b28a56123c29217"
+      "commit": "09f47c1a231384bbd9ae6e87ae68cfd32ea0f9e7",
+      "sha256": "33afa20247a7d2ceb8eb1f8c3b035ea80f93446af7bc9609c45c45254ab5bf98"
     }
   }
 }
