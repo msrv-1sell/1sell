@@ -23,6 +23,7 @@ STAGES = {
     b"Starting PostgreSQL and creating separate database roles.": "DATABASE",
     b"Restoring the database, media and queue into new volumes.": "READ_COPY",
     b"Reversing the empty evidence migration on the restored copy.": "EMPTY_EVIDENCE_ROLLBACK",
+    b"Reversing the empty checkout migration on the restored copy.": "EMPTY_CHECKOUT_ROLLBACK",
     b"Applying Core migrations.": "MIGRATE",
     b"Creating the first shop owner.": "FIRST_OWNER",
     b"Starting services and verifying HTTPS.": "START_HTTPS",
@@ -105,17 +106,59 @@ def owner():
     return info["password"]
 
 
+def checkout_mode(enabled):
+    state = json.loads(Path(".local/state.json").read_bytes())
+    check(state["CHECKOUT_FORMAT"] == ("manual-v1" if enabled else "legacy-v1"), "CHECKOUT_FORMAT")
+    root = Path(".local/releases") / state["BUILD_ID"]
+    path = root / "checkout.key"
+    check(path.exists() == enabled and (not enabled or path.stat().st_mode & 0o777 == 0o600),
+          "PRIVATE_CHECKOUT_KEY")
+    secret = path.read_text() if enabled else ""
+    check(not enabled or (re.fullmatch("[0-9a-f]{64}", secret)
+                          and secret not in json.dumps(state)), "CHECKOUT_KEY_GENERATED")
+    model = json.loads(run("COMPOSE_MODEL", INSTALL, "compose", "config", "--format", "json"))
+    for service, spec in model["services"].items():
+        env = spec.get("environment", {})
+        if service in ("core", "storefront"):
+            check(env.get("ON_PREM_CHECKOUT_ENABLED") == str(int(enabled))
+                  and env.get("ON_PREM_CHECKOUT_SECRET", "") == secret, "SERVER_CHECKOUT_SETTINGS")
+        else:
+            check("ON_PREM_CHECKOUT_SECRET" not in env and "ON_PREM_CHECKOUT_ENABLED" not in env,
+                  "NO_CHECKOUT_IN_OTHER_SERVICES")
+    return secret
+
+
+def expect_checkout_refusal(code, *command):
+    state = Path(".local/state.json").read_bytes()
+    before = volumes()
+    result = subprocess.run([INSTALL, *command, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
+    check(result.returncode == 1 and b"Cannot replace checkout history." in result.stderr
+          and b"Quiescing writers." not in result.stderr, code)
+    check(Path(".local/state.json").read_bytes() == state and volumes() == before, code + "_UNCHANGED")
+
+
+def seller_checkout(action):
+    state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "1sell-smoke.json").read_bytes())
+    payload = json.dumps([json.loads(Path(".local/owner.json").read_bytes()), state, action])
+    command = [INSTALL, "compose", "exec", "-T", "core", "python", "-IB", "-c",
+               Path("tests/manual_checkout.py").read_text()]
+    result = subprocess.run(command, input=payload.encode(), capture_output=True, timeout=90)
+    check(result.returncode == 0, "CHECKOUT_" + action.upper())
+
+
 def install():
     check(not Path(".local").exists(), "EMPTY_INSTALLATION")
     run("CONFIG", INSTALL, "check-config")
     run("SOURCES", INSTALL, "verify-sources")
     run("INSTALL", INSTALL)
+    key = checkout_mode(True)
     original = owner()
     flow = os.environ.get("CHECKOUT_FLOW")
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
     run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", *(["--retry"] if flow == "retry" else []))
     media("WRITE_MEDIA", write=True)
     run("REPEAT_INSTALL", INSTALL)
+    check(checkout_mode(True) == key, "REPEAT_KEEPS_KEY")
     check(owner() == original, "SAME_PASSWORD")
     run("ORDER_AFTER_REPEAT", *SMOKE, "--verify")
     run("ROTATE_PASSWORD", INSTALL, "rotate-password")
@@ -164,6 +207,10 @@ def restore():
         run("BACKUP", INSTALL, "backup").decode().strip())
     check(copy.is_absolute() and copy.is_dir(), "COPY_DIRECTORY")
     run("VERIFY_COPY", INSTALL, "verify-backup", copy)
+    key = checkout_mode(True)
+    check(key not in (copy / "state.json").read_text() and not (copy / "checkout.key").exists(),
+          "BACKUP_HAS_NO_CHECKOUT_KEY")
+    expect_checkout_refusal("SNAPSHOT_RESTORE_DENIED", "restore", copy)
     # Down with volumes is restricted to this run's unique project and three volumes.
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     state = json.loads(Path(".local/state.json").read_bytes())
@@ -173,6 +220,7 @@ def restore():
     run("DROP_TEST_VOLUMES", INSTALL, "compose", "down", "--volumes", "--remove-orphans")
     check(not volumes(), "EMPTY_STORAGE")
     run("RESTORE", INSTALL, "restore", copy, "--confirm")
+    check(checkout_mode(True) != key, "RECOVERY_REGENERATED_KEY")
     check(owner() == password, "RESTORED_PASSWORD")
     media("RESTORED_MEDIA")
     run("RESTORED_ORDER", *SMOKE, "--verify", "--browser")
@@ -210,10 +258,11 @@ def running_build(manifest):
     return images
 
 
-def protected_rollback(manifest, smoke, previous_images, previous_manifest, *, same_schema):
+def protected_rollback(manifest, smoke, previous_images, previous_manifest):
     """Run only on this workflow's disposable project, after a successful clean rollback."""
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
-    run("REPEAT_UPGRADE", INSTALL, "update")
+    run("REPEAT_UPGRADE", INSTALL, "update", "--enable-checkout", "--confirm")
+    checkout_mode(True)
     baseline = running_build(manifest)
     copy = Path(run("BACKUP_WITHOUT_EVIDENCE", INSTALL, "backup").decode().strip())
     run("VERIFY_COPY", INSTALL, "verify-backup", copy)
@@ -251,29 +300,29 @@ def protected_rollback(manifest, smoke, previous_images, previous_manifest, *, s
         return rows
 
     evidence = journal()
-    guarded = [("restore", [copy])]
-    if not same_schema:
-        guarded.append(("rollback", []))
-    for action, args in guarded:
-        result = subprocess.run([INSTALL, action, *args, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
-        check(result.returncode == 1 and b"Cannot replace hosting evidence." in result.stderr
-              and b"Quiescing writers." not in result.stderr, action.upper() + "_DENIED")
-        check(Path(".local/state.json").read_bytes() == state and volumes() == storage
-              and running_build(manifest) == baseline, action.upper() + "_UNCHANGED")
+    result = subprocess.run([INSTALL, "restore", copy, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
+    check(result.returncode == 1 and b"Cannot replace hosting evidence." in result.stderr
+          and b"Quiescing writers." not in result.stderr, "RESTORE_DENIED")
+    check(Path(".local/state.json").read_bytes() == state and volumes() == storage
+          and running_build(manifest) == baseline, "RESTORE_UNCHANGED")
     check(journal() == evidence, "EVIDENCE_RETAINED")
-    if same_schema:
-        run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm")
-        check(running_build(previous_manifest) == previous_images, "PREVIOUS_IMAGES_WITH_EVIDENCE")
-        check(journal() == evidence, "ROLLBACK_EVIDENCE_RETAINED")
-        run("ORDER_AFTER_PROTECTED_ROLLBACK", sys.executable, "-IB", smoke, "--verify")
-        media("MEDIA_AFTER_PROTECTED_ROLLBACK")
-        run("REVOCATION_AFTER_PROTECTED_ROLLBACK", *TEMPLATE, "rollback")
-        run("REAPPLY_WITH_EVIDENCE", INSTALL, "update")
-        running_build(manifest)
-        check(journal() == evidence, "UPDATE_EVIDENCE_RETAINED")
+    run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm")
+    check(running_build(previous_manifest) == previous_images, "PREVIOUS_IMAGES_WITH_EVIDENCE")
+    check(journal() == evidence, "ROLLBACK_EVIDENCE_RETAINED")
+    run("ORDER_AFTER_PROTECTED_ROLLBACK", sys.executable, "-IB", smoke, "--verify")
+    media("MEDIA_AFTER_PROTECTED_ROLLBACK")
+    run("REVOCATION_AFTER_PROTECTED_ROLLBACK", *TEMPLATE, "rollback")
+    run("REAPPLY_WITH_EVIDENCE", INSTALL, "update", "--enable-checkout", "--confirm")
+    running_build(manifest)
+    check(journal() == evidence, "UPDATE_EVIDENCE_RETAINED")
     run("PROTECTED_ORDER", sys.executable, "-IB", smoke, "--verify")
     media("PROTECTED_MEDIA")
     run("PROTECTED_REVOCATION", *TEMPLATE, "rollback")
+    seller_checkout("configure")
+    expect_checkout_refusal("SETTINGS_ROLLBACK_DENIED", "rollback")
+    seller_checkout("transfer")
+    expect_checkout_refusal("CONFIRMED_ROLLBACK_DENIED", "rollback")
+    check(journal() == evidence, "BOTH_JOURNALS_RETAINED")
 
 
 def upgrade():
@@ -285,7 +334,7 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] in {"0.1.45-rc.1", "0.1.45-rc.2"} and new["release"] != old["release"], "ROLLBACK_BASE")
+    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3"} and new["release"] != old["release"], "ROLLBACK_BASE")
     changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
     check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
     run("INSTALL_PREVIOUS", INSTALL)
@@ -303,6 +352,14 @@ def upgrade():
         run(action.upper(), INSTALL, action, *(["--confirm"] if action == "rollback" else []))
         images = running_build(manifest)
         if action == "update":
+            checkout_mode(False)
+            seller_checkout("legacy")
+            (original / ".local").mkdir(mode=0o700)
+            (original / ".local/state.json").write_bytes(Path(".local/state.json").read_bytes())
+            refused = subprocess.run([original / "install.sh", "compose", "ps"],
+                                     env={"PATH": os.environ["PATH"], "DOCKER_HOST": "unix:///nonexistent"},
+                                     stdin=subprocess.DEVNULL, capture_output=True)
+            check(refused.returncode and b"Unexpected settings." in refused.stderr, "OLD_INSTALLER_REFUSED")
             check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
             storefront_import_as_operator()
             run("CANDIDATE_STOREFRONT_ENTITLEMENT", *TEMPLATE, "exercise")
@@ -315,8 +372,7 @@ def upgrade():
         media(action.upper() + "_MEDIA")
         run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
             original / "tests/smoke.py", "--verify")
-    protected_rollback(after, original / "tests/smoke.py", baseline, before,
-                       same_schema=old["release"] == "0.1.45-rc.2")
+    protected_rollback(after, original / "tests/smoke.py", baseline, before)
 
 
 if __name__ == "__main__":

@@ -37,15 +37,19 @@ def seller(action, state, owner):
     return report["result"]
 
 
-def fetch(port, path, body=None, html=False):
+def fetch(port, path, body=None, html=False, *, headers=None, session=False):
     context = ssl.create_default_context(cafile=str(CERT))
     conn = HTTPSConnection("localhost", port, context=context, timeout=25)
     try:
         if body is None:
-            conn.request("GET", path)
+            conn.request("GET", path, headers=headers or {})
         else:
-            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+            conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json", **(headers or {})})
         response = conn.getresponse()
+        if session:
+            cookie = response.getheader("Set-Cookie", "")
+            require(response.status == 204 and "HttpOnly" in cookie and "Secure" in cookie, "guest order session")
+            return cookie.split(";", 1)[0]
         expected = (200,) if body is None else (200, 201)
         require(response.status in expected, f"{path.split('?')[0]} HTTP {response.status}")
         return response.read().decode() if html else json.load(response)
@@ -65,19 +69,38 @@ def catalog(port, state):
     return offer["id"]
 
 
-def place_order(port, state):
+def check_receipt(order):
+    payment = order["manual_payment"]
+    require(payment["method"] == "on_receipt" and payment["settings_version"] == 1
+            and payment["reserve_hours"] == 24 and payment["reservation_state"] == "active"
+            and payment["amount"] == "250.00" and payment["currency"] == "RUB"
+            and payment["status"] == "pending" and payment["confirmed_at"] is None
+            and payment["instructions"] is None, "guest order manual payment")
+
+
+def place_order(port, state, *, manual):
     line = {"offer_id": state["offer"], "qty": 2}
     cart = fetch(port, "/api/cart/items", line)
     item, = cart["items"]
     require(item["offer_id"] == line["offer_id"] and item["qty"] == 2, "guest cart")
-    order_id = "order-" + state["sample"]
-    order = fetch(port, "/api/orders", {"id": order_id, "channel": "web", "items": [line]})
+    order_id = ("web-" if manual else "order-") + state["sample"]
+    body = {"id": order_id, "channel": "web", "items": [line]}
+    headers = {}
+    if manual:
+        headers["X-Requested-With"] = "storefront"
+        headers["Cookie"] = fetch(port, f"/api/orders/{order_id}/checkout/session", {},
+                                  headers=headers, session=True)
+        body.update(payment_method="on_receipt", payment_settings_version=1,
+                    shipping={"address": {"display": "1 Example Street"}})
+    order = fetch(port, "/api/orders", body, headers=headers)
+    if manual:
+        check_receipt(order)
     require(order["id"] == order_id and order["status"] == "new"
             and order["total"] == 250, "guest order")
     return order_id
 
 
-def checkout(page, title, *, retry):
+def checkout(page, title, *, retry, manual):
     """Use the guest form, optionally losing one response before it reaches the app."""
     orders = []
     clears = []
@@ -134,12 +157,16 @@ def checkout(page, title, *, retry):
         "Создать платёж", "Подтвердить оплату", "Оплата через провайдера", "Оплата подтверждена",
     )), "guest checkout dev payment")
     print("ORDER_UNPAID", file=sys.stderr, flush=True)
+    if manual:
+        require(page.get_by_role("radio", name=re.compile("При получении")).is_checked()
+                and "Срок резерва — 24 ч" in checkout_text and "Перевод по реквизитам" not in checkout_text,
+                "guest order defaults")
     page.locator("#checkout-name").fill("Test Buyer")
     page.locator("#checkout-email").fill("buyer@example.com")
     page.get_by_text("Загрузка конфигурации адреса...", exact=True).wait_for(state="hidden")
-    manual = page.get_by_role("button", name="Ввести адрес вручную", exact=True)
-    if manual.is_visible():
-        manual.click()
+    address = page.get_by_role("button", name="Ввести адрес вручную", exact=True)
+    if address.is_visible():
+        address.click()
     for field, value in (("Строка адреса", "1 Example Street"), ("Город", "Example City"),
                          ("Индекс", "000000"), ("Страна", "RU")):
         page.get_by_placeholder(field, exact=True).fill(value)
@@ -171,10 +198,16 @@ def checkout(page, title, *, retry):
         order = first.json()
     require(order["status"] == "new" and order["total"] == 250
             and re.fullmatch(r"web-[a-zA-Z0-9-]+", order["id"]), "guest order response")
+    if manual:
+        check_receipt(order)
     receipt = page.get_by_role("heading", name=f'Заказ №{order["id"]} принят', exact=True)
     receipt.or_(page.get_by_text("Заказ недоступен.", exact=True)).first.wait_for()
+    if manual:
+        page.get_by_text("Оплата не подтверждена", exact=True).wait_for()
+        page.get_by_text("Срок резерва — 24 ч", exact=True).wait_for()
+    total = r"^Сумма 250\.00 RUB$" if manual else r"^Сумма 250,00\s*₽$"
     require(not failures and clears == ([] if retry else [204]) and receipt.is_visible()
-            and page.get_by_text(re.compile(r"^Сумма 250,00\s*₽$")).is_visible()
+            and page.get_by_text(re.compile(total)).is_visible()
             and "Ошибка при очистке корзины" not in page.locator("body").inner_text(),
             "guest order receipt or cart cleanup")
     cart_link.click()
@@ -284,7 +317,7 @@ def extension_check(page, origin, width):
     print(f"EXTENSIONS_{width}_VERIFIED", file=sys.stderr, flush=True)
 
 
-def browser(store, admin, state, owner, *, create=False, retry=False):
+def browser(store, admin, state, owner, *, create=False, retry=False, manual=False):
     from playwright.sync_api import sync_playwright
 
     # Trust only the generated certificate's public key in this browser.
@@ -366,7 +399,7 @@ def browser(store, admin, state, owner, *, create=False, retry=False):
             else:
                 page.locator("#catalog").get_by_text(title, exact=True).first.wait_for()
                 if create:
-                    state["order"] = checkout(page, title, retry=retry)
+                    state["order"] = checkout(page, title, retry=retry, manual=manual)
             require(page.url.startswith(origin + "/") and not errors, "browser origin or JavaScript failure")
             require(not external, "browser contacted an external service")
             context.close()
@@ -409,13 +442,14 @@ def main():
         state = {"sample": secrets.token_hex(8)}
         if args.browser:
             seller("empty", state, owner)
-            browser(store, admin, state, owner, create=True, retry=args.retry)
+            browser(store, admin, state, owner, create=True, retry=args.retry,
+                    manual=settings.get("CHECKOUT_FORMAT") == "manual-v1")
             state["product"] = seller("inspect", state, owner)
         else:
             state["product"] = seller("create", state, owner)
         state["offer"] = catalog(store, state)
         if not args.browser:
-            state["order"] = place_order(store, state)
+            state["order"] = place_order(store, state, manual=settings.get("CHECKOUT_FORMAT") == "manual-v1")
         state["created"] = seller("verify", state, owner)
         with os.fdopen(os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
             json.dump(state, file)

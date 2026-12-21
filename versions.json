@@ -1,18 +1,18 @@
 {
-  "release": "0.1.45-rc.3",
+  "release": "0.1.45-rc.4",
   "api": "0.1.45",
   "components": {
     "1sell-core": {
-      "commit": "38486529a557dbe02680d22224b8f0adb6a662c6",
-      "sha256": "0a2252f2e40c7ee30d54dc7429ffd1bc42de18b58212206a50dd7d2abc39f325"
+      "commit": "25f97923ac1437cadc7af32f3e01295545359d3b",
+      "sha256": "994dfc849eaabeee0363add8e4fffa07b68a2be1132874037eb51c5124c20726"
     },
     "1sell-admin": {
-      "commit": "f54097123d6db758a4c99529384229369be88d00",
-      "sha256": "ee1db028600af87fe59bcee0ae05e165dc78897aae86dc3e91fba4e04529e265"
+      "commit": "fba441a4b68f50e2d7ff4ce174d18bb8c032b5c2",
+      "sha256": "97b20c1d4ca2c4cbc33892907cf63c41ae9f54b1336ae914641ae8f07fa5ace0"
     },
     "1sell-storefront": {
-      "commit": "09f47c1a231384bbd9ae6e87ae68cfd32ea0f9e7",
-      "sha256": "33afa20247a7d2ceb8eb1f8c3b035ea80f93446af7bc9609c45c45254ab5bf98"
+      "commit": "731fb539b70b162417b0ccd5bafb9e4a8c3d57f1",
+      "sha256": "b1d1a3b75987e51ee6887e2f6cf513a2cef835e5b4de0745f9eb60871a8d57d8"
     }
   }
 }

@@ -68,12 +68,30 @@ After an update, the old volumes, images and backups remain available. Once the 
 
 If you enabled a signed storefront template, keep its separate operator ledger current. See [Offline storefront templates](storefront-templates.md) before restoring or rolling back.
 
+## Enable reservations in an existing shop
+
+Skip this step for a fresh rc.4 installation. When upgrading from [rc.3](preview-0.1.45-rc.3.md) or rc.2 (schema 0085), a plain `./install.sh update` retains legacy checkout **without stock reservations**. From rc.1, first upgrade to rc.3 using its instructions, verify the data and make a separate backup.
+
+Stop incoming orders and external writes before the transition. Reconcile all outstanding orders against stock on hand. Existing orders receive no retroactive reservations, payment terms or confirmations. Check that the quantity offered for sale already accounts for commitments on those orders.
+
+To opt in, use this command **instead of** the normal update or during the next maintenance window while the shop is still in legacy mode. It updates the applications and activates reservations. Verify the [available payment methods](install.md#check-manual-payment) before reopening. Later updates retain the selected mode.
+
+```sh
+./install.sh update --enable-checkout --confirm
+```
+
+The installer generates a dedicated key for the storefront server and Core. Docker access and access to `.local` can expose secrets. Keep `compose config` and `inspect` output private. Never copy the key to a browser or edit the settings manually. If the key is lost, stop and restore a verified backup in a separate empty project. Restoration generates a new key. A failure in the new mode must never trigger resubmission through the legacy path.
+
 ## Roll back
 
 Run `./install.sh rollback --confirm` with the current installer in a maintenance window. Keep both local builds, their images and a verified independent backup. A same-schema rollback uses a fresh copy of the current data.
 
-The only supported schema change on rollback is `0085_paid_legal_evidence` to `0084_seller_legal_receipts`. Both hosting journals must be empty across all shops. The installer checks before stopping writers, after stopping them and on the restored copy. Only the newer Core runs the guarded downgrade on that copy. The previous Core must then report schema 0084. If migration fails, the installer tries to restart the original volumes.
+Rollback from `0086_on_prem_manual_payments` to `0085_paid_legal_evidence` requires the original version 1 settings and no history of reservations, payments, refunds, order payment snapshots or confirmations in any shop. These checks also apply when returning to legacy checkout on 0086 or replacing active data from a backup. Even a cancelled reserved order or changing the settings and then restoring their original values prevents that transition. In-place restore requires matching checkout modes.
 
-An entry in either `hosting_legal_verifications` or `hosting_invoice_settlements` blocks that downgrade and in-place backup replacement. An unavailable check also blocks the operation. Do not remove entries, delete volumes or switch to an older installer to bypass the checks. Stop external writers for the entire maintenance window. The installer cannot check a database whose volumes have already been lost.
+The earlier pair is `0085_paid_legal_evidence` to `0084_seller_legal_receipts`. For that transition, both hosting journals must be empty across all shops. Skipping a revision is unsupported.
 
-For emergency recovery, restore the latest verified backup with the matching installer in a **separate empty project**. Before switching traffic, reconcile orders, both journals, source documents and any changes since the backup. Retain the original installation and operator records until recovery is verified.
+The installer checks before and after stopping writers and again on the rollback copy. Only the newer Core runs the guarded downgrade on that copy. The previous Core must then report the expected schema. If migration fails, the installer tries to restart the original volumes.
+
+An entry in either `hosting_legal_verifications` or `hosting_invoice_settlements` blocks the 0085 to 0084 downgrade and in-place backup replacement. An unavailable check also blocks the operation. Do not remove entries, delete volumes or switch to an older installer to bypass the checks. Stop external writers for the entire maintenance window. The installer cannot check a database whose volumes have already been lost.
+
+For emergency recovery, restore the latest verified backup with the matching installer in a **separate empty project**. Before switching traffic, reconcile orders, reservations, payment confirmations, both journals, source documents and any changes since the backup. Retain the original installation and operator records until recovery is verified.

@@ -76,6 +76,17 @@ Choose **Войти по паролю** (Sign in with password). No email code i
 ## Reconcile one test order
 
 1. In a separate browser session, open `https://localhost:8443/`, find Mug and add it to the cart. Set the quantity to two and confirm the total is 250 RUB. If the item is missing, check its SKU, price and positive stock in the dashboard before adding another product.
-2. Select **Перейти к оформлению** (Checkout). Enter a synthetic name, email and address. Use **Ввести адрес вручную** (Enter address manually) if needed. Click **Создать заказ** (Create order) once. Record the order number and check that the cart is empty. Leave payment buttons alone. External shipping and payment processing are disabled.
+2. Select **Перейти к оформлению** (Checkout). Enter a synthetic name, email and address. Use **Ввести адрес вручную** (Enter address manually) if needed. On a fresh installation, check that **При получении** (Pay on receipt) is selected with a 24-hour reservation. Click **Создать заказ** (Create order) once. Record the order number and check that the cart is empty. Leave payment buttons alone. External shipping and payment processing are disabled.
 3. Under **Заказы** (Orders) in the dashboard, expand the matching row and select **Открыть заказ** (Open order). Check the status **Новый** (New), SKU, two units at 125 RUB each and a total of 250 RUB. If the response was lost, keep the same tab open. Choose **Проверить отправку заказа** (Check submission) to send the same order ID and original details again. The server may accept it if the first request never arrived. On **Заказ уже создан** (Order created), use **Открыть заказ** (Open order). The cart stays intact after a retry. Do not order the contents again. If the tab was closed or the result is still uncertain, reconcile the order list before taking further action.
 4. Sign in again and check the same order after an isolated [backup and recovery test](operations.md). A successful test does not establish readiness to accept real orders.
+
+## Check manual payment
+
+A fresh installation reserves stock for storefront orders. Before upgrading an existing store, read the [transition instructions](operations.md). Existing orders retain their original terms.
+
+1. In the owner dashboard open **Оплата и доставка** (Payment and delivery) → **Способы оплаты** (Payment methods). Verify the reservation period. Pay on receipt allows packing before payment.
+2. For a separate test, enable **Перевод по реквизитам** (Bank transfer). Enter fictitious instructions only. Keep the 72-hour reservation and **Требовать подтверждение оплаты перед упаковкой** (Require payment confirmation before packing) selected. Save the settings. Each method accepts 1–720 whole hours. Keep at least one method enabled.
+3. Place a new transfer order. The buyer sees the instructions in their order. Verify that packing is unavailable before confirmation. In the order details check the amount and currency. Use **Подтвердить поступление оплаты** (Confirm receipt of payment) to simulate receipt of the full amount. Check that the automatic cancellation deadline disappears. Packing deducts the stock once.
+4. If the seller disables confirmation before packing, they can record receipt later. An expired unpaid reservation prevents both packing and confirmation. Simulate all payments and refunds. There is no banking connection.
+
+Changing the settings or taking the first reserved order restricts rollback. For another clean trial, use a separate installation and retain the original data.

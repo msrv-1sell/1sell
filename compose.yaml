@@ -3,7 +3,7 @@ x-runtime: &runtime
   image: ${PROJECT:?}-core:${BUILD_ID:?}
   pull_policy: never
   restart: unless-stopped
-  environment:
+  environment: &runtime-environment
     ENV: production
     ENVIRONMENT: production
     AUTH_MODE: password
@@ -88,6 +88,10 @@ services:
 
   core:
     <<: *runtime
+    environment:
+      <<: *runtime-environment
+      ON_PREM_CHECKOUT_ENABLED: ${INSTALLER_CHECKOUT_MODE:?}
+      ON_PREM_CHECKOUT_SECRET: ${INSTALLER_CHECKOUT_SECRET-}
     build: ./1sell-core
     networks: [backend, frontend]
     healthcheck:
@@ -112,6 +116,8 @@ services:
     restart: unless-stopped
     networks: [frontend]
     environment:
+      ON_PREM_CHECKOUT_ENABLED: ${INSTALLER_CHECKOUT_MODE:?}
+      ON_PREM_CHECKOUT_SECRET: ${INSTALLER_CHECKOUT_SECRET-}
       CORE_API_BASE_URL: http://core:8000/api/v1/
     depends_on:
       core: {condition: service_healthy}

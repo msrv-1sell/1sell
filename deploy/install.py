@@ -42,6 +42,12 @@ TEMPLATE_MOUNT = "/run/1sell-storefront"
 TEMPLATE_LIMIT = 16 * 1024
 BEFORE_EVIDENCE = "0084_seller_legal_receipts"
 WITH_EVIDENCE = "0085_paid_legal_evidence"
+WITH_CHECKOUT = "0086_on_prem_manual_payments"
+# Previous installers reject unknown state fields. Never drop this marker while
+# an installation needs the newer checkout checks, even on a legacy upgrade.
+CHECKOUT = "CHECKOUT_FORMAT"
+MANUAL = "manual-v1"
+LEGACY = "legacy-v1"
 
 
 class Failure(Exception):
@@ -129,7 +135,8 @@ def unpack(archive, prefix, context):
 
 
 def validate(cfg):
-    require(set(cfg) == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
+    require(CHECKOUT not in cfg or cfg[CHECKOUT] in (LEGACY, MANUAL), "Unknown checkout format.")
+    require(set(cfg) - {CHECKOUT} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
             "STORE_HOST", "SELLER_HOST", "BUILD_ID", "DATA_ID", "PROVIDER_KEY"}
             and cfg["TLS_MODE"] in ("local", "provided"), "Unexpected settings.")
 
@@ -206,6 +213,26 @@ def release(cfg):
     return HOME / "releases" / cfg["BUILD_ID"]
 
 
+def checkout_environment(cfg):
+    root = release(cfg)
+    mode = cfg.get(CHECKOUT)
+    marker = root / "checkout.mode"
+    key = root / "checkout.key"
+    uses_checkout = "INSTALLER_CHECKOUT_MODE" in private(root / "compose.yaml").read_text()
+    if mode is None:
+        require(not uses_checkout and not os.path.lexists(marker) and not os.path.lexists(key),
+                "Missing checkout format. Recover the installation settings.")
+        return {}
+    require(uses_checkout and mode in (LEGACY, MANUAL) and private(marker).read_text() == mode,
+            "The checkout format does not match the installed build.")
+    if mode == LEGACY:
+        require(not os.path.lexists(key), "Unexpected checkout key for a legacy build.")
+        return {"INSTALLER_CHECKOUT_MODE": "0"}
+    secret = private(key).read_bytes()
+    require(re.fullmatch(b"[0-9a-f]{64}", secret), "Invalid private checkout key.")
+    return {"INSTALLER_CHECKOUT_MODE": "1", "INSTALLER_CHECKOUT_SECRET": secret.decode("ascii")}
+
+
 def docker(*args, env=None, data=None, out=None, capture=False, interactive=False, template_diagnostics=False):
     """Keep deployment logs local. Never forward a dump, config or password to stderr."""
     if interactive:
@@ -235,8 +262,9 @@ def docker(*args, env=None, data=None, out=None, capture=False, interactive=Fals
 
 
 def compose(cfg, *args, **kwargs):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
-    env.update(cfg, COMPOSE_PARALLEL_LIMIT="1")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("COMPOSE_", "INSTALLER_CHECKOUT_", "ON_PREM_CHECKOUT_"))}
+    env.update(cfg, COMPOSE_PARALLEL_LIMIT="1", **checkout_environment(cfg))
     files = ["-f", release(cfg) / "compose.yaml"]
     if extra := template_override(cfg):
         files.extend(("-f", extra))
@@ -491,6 +519,10 @@ def volumes(cfg):
 def prepare(cfg, build=True):
     directory(HOME / "releases")
     target = directory(release(cfg))
+    require(cfg.get(CHECKOUT) in (MANUAL, LEGACY), "Missing checkout mode for the new build.")
+    write(target / "checkout.mode", cfg[CHECKOUT].encode())
+    if cfg[CHECKOUT] == MANUAL:
+        write(target / "checkout.key", secrets.token_hex(32).encode())
     for name in ("compose.yaml", "versions.json"):
         write(target / name, (ROOT / name).read_bytes())
     nginx = (ROOT / "deploy/nginx.conf").read_text()
@@ -500,6 +532,8 @@ def prepare(cfg, build=True):
         context = directory(target / name)
         unpack(archive, prefix, context)
         if name == "1sell-core":
+            require((context / "alembic" / "versions" / f"{WITH_CHECKOUT}.py").is_file(),
+                    "The selected Core does not support manual payment settings.")
             bootstrap = directory(context / "bootstrap")
             write(bootstrap / "owner.py", (ROOT / "bootstrap/owner.py").read_bytes())
         dockerfile = "Dockerfile.core" if name == "1sell-core" else "Dockerfile.next"
@@ -545,7 +579,7 @@ def require_empty_evidence(cfg):
     if revision == BEFORE_EVIDENCE:
         safe = sql(cfg, """SELECT to_regclass('public.hosting_legal_verifications') IS NULL
                            AND to_regclass('public.hosting_invoice_settlements') IS NULL""")
-    elif revision == WITH_EVIDENCE:
+    elif revision in (WITH_EVIDENCE, WITH_CHECKOUT):
         safe = sql(cfg, """SET LOCAL row_security = off;
             SELECT NOT EXISTS (SELECT FROM public.hosting_legal_verifications)
                AND NOT EXISTS (SELECT FROM public.hosting_invoice_settlements)""")
@@ -555,7 +589,44 @@ def require_empty_evidence(cfg):
     return revision
 
 
-def migrate(cfg, copy=None, *, downgrade_build=None):
+def require_empty_checkout(cfg):
+    """Only a provably unused checkout can be replaced by an incompatible one."""
+    require(schema(cfg) == WITH_CHECKOUT, "Cannot verify the active checkout schema.")
+    # Inspect the entire instance as the local PostgreSQL administrator. A
+    # filtered view, unavailable relation, extra settings row or partial query
+    # is not proof of an empty shop. Even cancelled orders keep their history.
+    safe = sql(cfg, """
+        SET LOCAL search_path = pg_catalog;
+        SET LOCAL row_security = off;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '30s';
+        SELECT current_user = 'postgres' AND session_user = current_user
+          AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)
+          AND NOT pg_is_in_recovery()
+          AND (SELECT count(*) = 8 AND bool_and(c.relkind='r' AND c.relpersistence='p'
+               AND NOT c.relhassubclass AND NOT row_security_active(c.oid))
+               FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+               WHERE n.nspname='public' AND c.relname IN (
+                  'on_prem_manual_payment_settings', 'on_prem_manual_payment_snapshots',
+                  'on_prem_manual_payment_confirmations', 'agent_stock_reservations',
+                  'agent_stock_reservation_items', 'payments', 'payment_events', 'payment_refunds'))
+          AND (SELECT count(*) = 1 AND count(*) FILTER (
+                WHERE tenant_id='default' AND version=1 AND receipt_enabled AND receipt_hours=24
+                 AND NOT transfer_enabled AND transfer_hours=72 AND transfer_instructions IS NULL
+                 AND transfer_require_confirmation) = 1
+                FROM public.on_prem_manual_payment_settings)
+          AND NOT EXISTS (SELECT FROM public.on_prem_manual_payment_snapshots)
+          AND NOT EXISTS (SELECT FROM public.on_prem_manual_payment_confirmations)
+          AND NOT EXISTS (SELECT FROM public.agent_stock_reservations)
+          AND NOT EXISTS (SELECT FROM public.agent_stock_reservation_items)
+          AND NOT EXISTS (SELECT FROM public.payments)
+          AND NOT EXISTS (SELECT FROM public.payment_events)
+          AND NOT EXISTS (SELECT FROM public.payment_refunds)
+    """)
+    require(safe == "t", "Cannot replace checkout history. Recover in a separate empty project.")
+
+
+def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
     info("Starting PostgreSQL and creating separate database roles.")
     require(volumes(cfg) == 0, "Expected fresh data volumes.")
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "postgres")
@@ -571,20 +642,33 @@ def migrate(cfg, copy=None, *, downgrade_build=None):
             with (copy / (volume + ".tar")).open("rb") as src:
                 archive_command(cfg, volume, "x", src)
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "redis")
+    if check_checkout:
+        require(copy, "Missing checkout rollback copy.")
+        require_empty_checkout(cfg)
     if downgrade_build:
         # Only the newer Core knows the guarded downgrade. It connects to the
         # candidate PostgreSQL service, never to the retained original volumes.
-        require(copy and require_empty_evidence(cfg) == WITH_EVIDENCE, "Unexpected rollback copy.")
-        info("Reversing the empty evidence migration on the restored copy.")
-        compose({**cfg, "BUILD_ID": downgrade_build}, "run", "--rm", "--no-deps", "-T",
-                "migrate", "alembic", "downgrade", BEFORE_EVIDENCE)
-        require(schema(cfg) == BEFORE_EVIDENCE, "Rollback did not restore the expected schema.")
+        newer = {**cfg, "BUILD_ID": downgrade_build}
+        if check_checkout:
+            source = validate(json.loads(private(copy / "state.json").read_bytes()))
+            require(source["PROJECT"] == cfg["PROJECT"] and source["BUILD_ID"] == downgrade_build
+                    and CHECKOUT in source, "Unexpected checkout rollback copy.")
+            newer[CHECKOUT] = source[CHECKOUT]
+            target = WITH_EVIDENCE
+            info("Reversing the empty checkout migration on the restored copy.")
+        else:
+            require(copy and require_empty_evidence(cfg) == WITH_EVIDENCE, "Unexpected rollback copy.")
+            target = BEFORE_EVIDENCE
+            info("Reversing the empty evidence migration on the restored copy.")
+        compose(newer, "run", "--rm", "--no-deps", "-T", "migrate", "alembic", "downgrade", target)
+        require(schema(cfg) == target, "Rollback did not restore the expected schema.")
     info("Applying Core migrations.")
     compose(cfg, "run", "--rm", "--no-deps", "-T", "migrate")
     version = schema(cfg)
-    require(version, "Migration did not set a schema revision.")
+    require(version and (CHECKOUT not in cfg or version == WITH_CHECKOUT),
+            "Migration did not set the expected schema revision.")
     if downgrade_build:
-        require(version == BEFORE_EVIDENCE, "Previous build requires a different schema.")
+        require(version == target, "Previous build requires a different schema.")
     write(release(cfg) / "schema", version.encode())
     if not copy:
         info("Creating the first shop owner.")
@@ -710,12 +794,15 @@ def copy_settings(copy, replacement=None):
         write(TLS / name, private((replacement or copy) / name).read_bytes())
 
 
-def deploy(action, old, copy=None, replacement=None):
+def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False):
     """Prepare before downtime. Every replacement uses new, distinct volumes."""
     previous = HOME / "previous.json"
     exists = volumes(old) if old else 0
     require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
     checked = None
+    check_checkout = False
+    require(not enable_checkout or (action == "update" and old and old.get(CHECKOUT) != MANUAL),
+            "The explicit checkout transition requires an existing legacy installation.")
     if copy:
         cfg = verify(copy)
         if replacement:
@@ -726,7 +813,12 @@ def deploy(action, old, copy=None, replacement=None):
                 "Restore from the matching installer release first.")
         require(not old or cfg["PROJECT"] == old["PROJECT"], "Different backup project.")
         if exists:
+            require(old.get(CHECKOUT) == cfg.get(CHECKOUT),
+                    "Restore the different checkout mode in a separate empty project.")
             checked = require_empty_evidence(old)
+            check_checkout = checked == WITH_CHECKOUT
+            if check_checkout:
+                require_empty_checkout(old)
         elif old:
             # Missing expected volumes alone do not prove the project is empty.
             empty_project(old)
@@ -737,9 +829,14 @@ def deploy(action, old, copy=None, replacement=None):
                     "Explicitly set BIND_ADDRESS to accept the original published interfaces.")
     elif old:
         cfg = dict(old)
+        if action == "update":
+            require(schema(old) == (WITH_CHECKOUT if CHECKOUT in old else WITH_EVIDENCE),
+                    "Unsupported update source. Upgrade older schemas to rc.3 first.")
+            cfg[CHECKOUT] = MANUAL if enable_checkout else old.get(CHECKOUT, LEGACY)
         tls_context(old)
     else:
         cfg = initial()
+        cfg[CHECKOUT] = MANUAL
 
     if not old:
         empty_project(cfg)
@@ -753,17 +850,29 @@ def deploy(action, old, copy=None, replacement=None):
     if action == "rollback":
         prior = validate(json.loads(private(previous).read_bytes()))
         require(prior["PROJECT"] == cfg["PROJECT"], "Different rollback project.")
+        require(prior.get(CHECKOUT) != MANUAL or old.get(CHECKOUT) == MANUAL,
+                "Use update --enable-checkout --confirm to enable manual checkout.")
+        cfg.pop(CHECKOUT, None)
+        if CHECKOUT in prior:
+            cfg[CHECKOUT] = prior[CHECKOUT]
         cfg["BUILD_ID"] = prior["BUILD_ID"]
         target = private(release(cfg) / "schema").read_text()
         current = schema(old)
         require(current and current == private(release(old) / "schema").read_text(),
                 "Active schema does not match the installed build.")
+        require((CHECKOUT in old) == (current == WITH_CHECKOUT)
+                and (CHECKOUT in cfg) == (target == WITH_CHECKOUT),
+                "The installed checkout format does not match the schema.")
+        check_checkout = current == WITH_CHECKOUT and old[CHECKOUT] != cfg.get(CHECKOUT)
+        if check_checkout:
+            require_empty_checkout(old)
         if current != target:
-            require((current, target) == (WITH_EVIDENCE, BEFORE_EVIDENCE),
+            require((current, target) in ((WITH_EVIDENCE, BEFORE_EVIDENCE), (WITH_CHECKOUT, WITH_EVIDENCE)),
                     "Unsupported rollback. Reconcile changes and recover separately.")
             downgrade_build = old["BUILD_ID"]
-            checked = require_empty_evidence(old)
-            require(checked == WITH_EVIDENCE, "Unexpected rollback revision.")
+            if current == WITH_EVIDENCE:
+                checked = require_empty_evidence(old)
+                require(checked == WITH_EVIDENCE, "Unexpected rollback revision.")
             docker("image", "inspect", f"{cfg['PROJECT']}-core:{downgrade_build}")
         for component in ("core", "storefront", "seller"):
             docker("image", "inspect", f"{cfg['PROJECT']}-{component}:{cfg['BUILD_ID']}")
@@ -786,6 +895,8 @@ def deploy(action, old, copy=None, replacement=None):
             info(f"Pre-change backup: .local/backups/{safety.name}")
             if checked:
                 require(require_empty_evidence(old) == checked, "Database revision changed during backup.")
+            if check_checkout:
+                require_empty_checkout(old)
             # Remove stopped containers, never their volumes. Enforce fresh mounts.
             compose(old, "down")
         if copy:
@@ -796,7 +907,8 @@ def deploy(action, old, copy=None, replacement=None):
             changing_settings = True
             copy_settings(copy, replacement)
         switched = True
-        migrate(cfg, copy or safety, downgrade_build=downgrade_build)
+        options = {"check_checkout": True} if check_checkout and action == "rollback" else {}
+        migrate(cfg, copy or safety, downgrade_build=downgrade_build, **options)
         start(cfg)
         if exists and not copy:
             write(previous, old)
@@ -856,11 +968,21 @@ def check_config():
         try:
             HOME = Path(temp)
             cfg = initial()
+            cfg[CHECKOUT] = MANUAL
             configure_tls(cfg, HOME / "tls")
             prepare(cfg, build=False)
             model = json.loads(compose(cfg, "config", "--format", "json", capture=True))
             require({key for key, service in model["services"].items() if service.get("ports")} == {"ingress"},
                     "Only ingress may publish ports.")
+            secret = checkout_environment(cfg)["INSTALLER_CHECKOUT_SECRET"]
+            for name, service in model["services"].items():
+                values = service.get("environment", {})
+                if name in ("core", "storefront"):
+                    require(values.get("ON_PREM_CHECKOUT_ENABLED") == "1"
+                            and values.get("ON_PREM_CHECKOUT_SECRET") == secret,
+                            "Missing server checkout configuration.")
+                else:
+                    require(secret not in json.dumps(service), "Unexpected checkout key exposure.")
             info("Configuration and certificate checks passed. No services started.")
         finally:
             HOME = original
@@ -869,8 +991,12 @@ def check_config():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action")
-    for mode in ("install", "verify-sources", "check-config", "backup", "rotate-password", "renew-tls", "update"):
+    for mode in ("install", "verify-sources", "check-config", "backup", "rotate-password", "renew-tls"):
         sub.add_parser(mode)
+    update = sub.add_parser("update")
+    update.add_argument("--enable-checkout", action="store_true",
+                        help="Enable reservations and manual payment settings on a legacy shop.")
+    update.add_argument("--confirm", action="store_true")
     sub.add_parser("identity", help="Show the persistent local installation UUID")
     for mode in ("restore", "rollback"):
         command = sub.add_parser(mode)
@@ -894,6 +1020,8 @@ def main():
     document.add_argument("--card", type=Path, help="Install a matching updated declaration with this signed document")
     args = parser.parse_args()
     action = args.action or "install"
+    if action == "update" and args.enable_checkout != args.confirm:
+        parser.error("Use update alone or update --enable-checkout --confirm.")
     directory(HOME)
     with open(HOME / "install.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -938,7 +1066,8 @@ def main():
         else:
             with tempfile.TemporaryDirectory(dir=HOME) as temp:
                 renew_cert = (action == "install" and not cfg) or getattr(args, "renew_tls", False)
-                cfg = deploy(action, cfg, getattr(args, "path", None), Path(temp) if renew_cert else None)
+                cfg = deploy(action, cfg, getattr(args, "path", None), Path(temp) if renew_cert else None,
+                             enable_checkout=action == "update" and args.enable_checkout)
         info(f"Storefront https://{cfg['STORE_HOST']}:{cfg['STORE_PORT']}/")
         info(f"Dashboard https://{cfg['SELLER_HOST']}:{cfg['SELLER_PORT']}/")
         info("Protect the owner credentials in .local/owner.json.")

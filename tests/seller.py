@@ -3,6 +3,7 @@
 from decimal import Decimal
 from http.client import HTTPConnection
 import json
+import os
 import sys
 from urllib.parse import urlencode
 
@@ -37,7 +38,8 @@ def check_order(token, sample, offer_id):
     orders = request(shop + "/orders", token)
     require([row["id"] for row in orders] == [order_id], "seller order list")
     detail = request(shop + "/orders/detail?" + urlencode({"order_id": order_id}), token)
-    shipping = ({"method": None, "address": "1 Example Street", "fee": None}
+    method = "delivery" if os.environ.get("ON_PREM_CHECKOUT_ENABLED") == "1" else None
+    shipping = ({"method": method, "address": "1 Example Street", "fee": None}
                 if order_id.startswith("web-") else None)
     require(detail["id"] == order_id and detail["channel"] == "web"
             and detail["status"] == "new" and Decimal(detail["total"]) == 250

@@ -3,13 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       previous_commit:
-        description: Previous release commit (rc.2 or rc.1)
+        description: Previous release commit (rc.3 or rc.2, schema 0085)
         required: true
         type: choice
         options:
+          - cb641a7671291d94606fac7becb8856d5ea9884f
           - a09db111f8b7ab7a970fd389fbcdb680470e0131
-          - abe5266a800a6dee804d6aade8c3800d39b13a2e
-        default: a09db111f8b7ab7a970fd389fbcdb680470e0131
+        default: cb641a7671291d94606fac7becb8856d5ea9884f
 
 permissions:
   contents: read
@@ -43,7 +43,7 @@ jobs:
           git merge-base --is-ancestor "$PREVIOUS" HEAD
           git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
           git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
-      - name: Preserve an order across update, storefront entitlement revocation and rollback
+      - name: Preserve legacy orders, test checkout opt-in and prevent unsafe rollback
         shell: bash
         env:
           RUNNER_KIND: ${{ runner.environment }}
