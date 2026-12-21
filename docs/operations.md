@@ -70,6 +70,10 @@ If you enabled a signed storefront template, keep its separate operator ledger c
 
 ## Roll back
 
-Run `./install.sh rollback --confirm` in a maintenance window to return to the previous installed build. The installer checks that its schema matches the running database before using the current data. Keep the local previous build and its images available.
+Run `./install.sh rollback --confirm` with the current installer in a maintenance window. Keep both local builds, their images and a verified independent backup. A same-schema rollback uses a fresh copy of the current data.
 
-If the schema changed, use the matching older installer to restore the pre-update backup separately. Reconcile orders and other changes made since the backup before switching traffic. Keep the active installation available until the recovery has been verified.
+The only supported schema change on rollback is `0085_paid_legal_evidence` to `0084_seller_legal_receipts`. Both hosting journals must be empty across all shops. The installer checks before stopping writers, after stopping them and on the restored copy. Only the newer Core runs the guarded downgrade on that copy. The previous Core must then report schema 0084. If migration fails, the installer tries to restart the original volumes.
+
+An entry in either `hosting_legal_verifications` or `hosting_invoice_settlements` blocks that downgrade and in-place backup replacement. An unavailable check also blocks the operation. Do not remove entries, delete volumes or switch to an older installer to bypass the checks. Stop external writers for the entire maintenance window. The installer cannot check a database whose volumes have already been lost.
+
+For emergency recovery, restore the latest verified backup with the matching installer in a **separate empty project**. Before switching traffic, reconcile orders, both journals, source documents and any changes since the backup. Retain the original installation and operator records until recovery is verified.

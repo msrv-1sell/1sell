@@ -167,6 +167,7 @@ class StorefrontTemplateTest(unittest.TestCase):
             restored = {**installer.initial(), **self.cfg}
             patches.enter_context(patch.object(installer, "verify", return_value=restored))
             patches.enter_context(patch.object(installer, "volumes", return_value=3))
+            patches.enter_context(patch.object(installer, "require_empty_evidence", return_value=installer.WITH_EVIDENCE))
             patches.enter_context(patch.object(installer, "snapshot", return_value=copy))
             for name in ("tls_context", "prepare", "compose", "copy_settings", "migrate", "empty_project"):
                 patches.enter_context(patch.object(installer, name))

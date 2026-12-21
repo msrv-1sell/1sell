@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
     inputs:
       previous_commit:
-        description: Full SHA of the previous main candidate (defaults to v0.1.44-rc.2)
+        description: Full SHA of the previous candidate (v0.1.45-rc.1)
         required: true
         type: string
-        default: d53a6d01e09b4af628a72fb23925215baffa468c
+        default: abe5266a800a6dee804d6aade8c3800d39b13a2e
 
 permissions:
   contents: read
@@ -42,6 +42,8 @@ jobs:
           git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
       - name: Preserve an order across update, storefront entitlement revocation and rollback
         shell: bash
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
         run: |
           cd "$RUNNER_TEMP/onesell"
           python3 -IB "$GITHUB_WORKSPACE/.github/ci.py" upgrade

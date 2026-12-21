@@ -220,7 +220,8 @@ def verify_rollback():
     saved = json.loads(PROOF.read_bytes())
     require(json.loads(local("./install.sh", "identity")) == saved["identity"], "ROLLBACK_RETAINS_INSTALLATION_ID")
     require(ledger_digest() == saved["ledger"], "ROLLBACK_RETAINS_OPERATOR_LEDGER")
-    require(json.loads(local(*COMMAND, "identity"))["enabled"] is False, "OLD_CORE_NO_ENTITLEMENTS")
+    require(json.loads(local(*COMMAND, "identity"))["enabled"] is True, "ROLLBACK_ENTITLEMENT_MOUNTS")
+    core("deny", False, published=True, version=saved["publication"])
     public("standard", published=True)
 
 

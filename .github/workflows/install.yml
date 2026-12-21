@@ -42,6 +42,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/onesell"
           python3 -IB tests/test_storefront_template_installer.py
+          python3 -IB tests/test_schema_rollback.py
           python3 -IB .github/ci.py install
       - name: Publish with a synthetic signed storefront template, save a copy and revoke
         shell: bash

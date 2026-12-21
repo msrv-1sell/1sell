@@ -40,6 +40,8 @@ KEYS = ("PG_PASSWORD", "MIGRATION_PASSWORD", "RUNTIME_PASSWORD", "REDIS_PASSWORD
 TEMPLATE_MODULE = "src.core.services.storefront_entitlements"
 TEMPLATE_MOUNT = "/run/1sell-storefront"
 TEMPLATE_LIMIT = 16 * 1024
+BEFORE_EVIDENCE = "0084_seller_legal_receipts"
+WITH_EVIDENCE = "0085_paid_legal_evidence"
 
 
 class Failure(Exception):
@@ -528,11 +530,32 @@ def database(cfg, command, **kwargs):
 
 
 def sql(cfg, query):
-    return database(cfg, ["psql", "-XAt", "-U", "postgres", "-d", "onesell",
+    return database(cfg, ["psql", "-XqAt", "-U", "postgres", "-d", "onesell",
                           "-v", "ON_ERROR_STOP=1", "-c", query], capture=True)
 
 
-def migrate(cfg, copy=None):
+def schema(cfg):
+    return sql(cfg, "SELECT version_num FROM alembic_version ORDER BY version_num")
+
+
+def require_empty_evidence(cfg):
+    # Query as the local PostgreSQL administrator, across every tenant. A denied
+    # query, missing relation or inconsistent revision must never mean "empty".
+    revision = schema(cfg)
+    if revision == BEFORE_EVIDENCE:
+        safe = sql(cfg, """SELECT to_regclass('public.hosting_legal_verifications') IS NULL
+                           AND to_regclass('public.hosting_invoice_settlements') IS NULL""")
+    elif revision == WITH_EVIDENCE:
+        safe = sql(cfg, """SET LOCAL row_security = off;
+            SELECT NOT EXISTS (SELECT FROM public.hosting_legal_verifications)
+               AND NOT EXISTS (SELECT FROM public.hosting_invoice_settlements)""")
+    else:
+        raise Failure("Unrecognized database revision. Recover on an isolated installation.")
+    require(safe == "t", "Cannot replace hosting evidence. Preserve this instance and recover separately.")
+    return revision
+
+
+def migrate(cfg, copy=None, *, downgrade_build=None):
     info("Starting PostgreSQL and creating separate database roles.")
     require(volumes(cfg) == 0, "Expected fresh data volumes.")
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "postgres")
@@ -548,10 +571,20 @@ def migrate(cfg, copy=None):
             with (copy / (volume + ".tar")).open("rb") as src:
                 archive_command(cfg, volume, "x", src)
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "redis")
+    if downgrade_build:
+        # Only the newer Core knows the guarded downgrade. It connects to the
+        # candidate PostgreSQL service, never to the retained original volumes.
+        require(copy and require_empty_evidence(cfg) == WITH_EVIDENCE, "Unexpected rollback copy.")
+        info("Reversing the empty evidence migration on the restored copy.")
+        compose({**cfg, "BUILD_ID": downgrade_build}, "run", "--rm", "--no-deps", "-T",
+                "migrate", "alembic", "downgrade", BEFORE_EVIDENCE)
+        require(schema(cfg) == BEFORE_EVIDENCE, "Rollback did not restore the expected schema.")
     info("Applying Core migrations.")
     compose(cfg, "run", "--rm", "--no-deps", "-T", "migrate")
-    version = sql(cfg, "SELECT version_num FROM alembic_version ORDER BY version_num")
+    version = schema(cfg)
     require(version, "Migration did not set a schema revision.")
+    if downgrade_build:
+        require(version == BEFORE_EVIDENCE, "Previous build requires a different schema.")
     write(release(cfg) / "schema", version.encode())
     if not copy:
         info("Creating the first shop owner.")
@@ -660,6 +693,9 @@ def copy_settings(copy, replacement=None):
 def deploy(action, old, copy=None, replacement=None):
     """Prepare before downtime. Every replacement uses new, distinct volumes."""
     previous = HOME / "previous.json"
+    exists = volumes(old) if old else 0
+    require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
+    checked = None
     if copy:
         cfg = verify(copy)
         if replacement:
@@ -669,6 +705,11 @@ def deploy(action, old, copy=None, replacement=None):
         require((copy / "versions.json").read_bytes() == LOCK.read_bytes(),
                 "Restore from the matching installer release first.")
         require(not old or cfg["PROJECT"] == old["PROJECT"], "Different backup project.")
+        if exists:
+            checked = require_empty_evidence(old)
+        elif old:
+            # Missing expected volumes alone do not prove the project is empty.
+            empty_project(old)
         if not old:
             cfg["PROJECT"] = os.getenv("COMPOSE_PROJECT_NAME", cfg["PROJECT"])
             validate(cfg)
@@ -688,13 +729,22 @@ def deploy(action, old, copy=None, replacement=None):
             # Stage credentials so even an interrupted download leaves no partial identity.
             require(replacement, "Missing first-install staging directory.")
             configure_tls(cfg, replacement)
+    downgrade_build = None
     if action == "rollback":
         prior = validate(json.loads(private(previous).read_bytes()))
         require(prior["PROJECT"] == cfg["PROJECT"], "Different rollback project.")
         cfg["BUILD_ID"] = prior["BUILD_ID"]
-        schema = private(release(cfg) / "schema").read_text()
-        require(schema == sql(old, "SELECT version_num FROM alembic_version ORDER BY version_num"),
-                "Schema changed. Reconcile new orders and restore the pre-update backup separately.")
+        target = private(release(cfg) / "schema").read_text()
+        current = schema(old)
+        require(current and current == private(release(old) / "schema").read_text(),
+                "Active schema does not match the installed build.")
+        if current != target:
+            require((current, target) == (WITH_EVIDENCE, BEFORE_EVIDENCE),
+                    "Unsupported rollback. Reconcile changes and recover separately.")
+            downgrade_build = old["BUILD_ID"]
+            checked = require_empty_evidence(old)
+            require(checked == WITH_EVIDENCE, "Unexpected rollback revision.")
+            docker("image", "inspect", f"{cfg['PROJECT']}-core:{downgrade_build}")
         for component in ("core", "storefront", "seller"):
             docker("image", "inspect", f"{cfg['PROJECT']}-{component}:{cfg['BUILD_ID']}")
     else:
@@ -706,14 +756,15 @@ def deploy(action, old, copy=None, replacement=None):
                 write(TLS / name, (replacement / name).read_bytes())
             write(OWNER, owner)
     cfg["DATA_ID"] = secrets.token_hex(8)
-    exists = volumes(old) if old else 0
-    require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
     safety = None
     switched = False
+    changing_settings = False
     try:
         if exists:
             safety = snapshot(old)
             info(f"Pre-change backup: .local/backups/{safety.name}")
+            if checked:
+                require(require_empty_evidence(old) == checked, "Database revision changed during backup.")
             # Remove stopped containers, never their volumes. Enforce fresh mounts.
             compose(old, "down")
         if copy:
@@ -721,9 +772,10 @@ def deploy(action, old, copy=None, replacement=None):
             if os.path.lexists(root):
                 directory(root)
                 set_template_enabled(root, False)
+            changing_settings = True
             copy_settings(copy, replacement)
         switched = True
-        migrate(cfg, copy or safety)
+        migrate(cfg, copy or safety, downgrade_build=downgrade_build)
         start(cfg)
         if exists and not copy:
             write(previous, old)
@@ -736,7 +788,7 @@ def deploy(action, old, copy=None, replacement=None):
             compose(cfg, "down")
         if exists:
             info("Restarting the previous installation.")
-            if safety and copy:
+            if safety and changing_settings:
                 copy_settings(safety)
             start(old)
         raise

@@ -6,6 +6,8 @@
 
 **Предварительная версия.** [1sell v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) предназначена для локальной проверки на синтетических данных. Подробности в [описании выпуска](docs/preview-0.1.45-rc.1.md). В этой установке внешние интеграции, авторизация у поставщиков, почта, внешние платежи и ИИ выключены.
 
+Выберите опубликованную сборку на [странице выпусков](https://github.com/msrv-1sell/1sell/releases). Изменения базы и проверки при откате описаны в [примечаниях к кандидату 0.1.45-rc.2](docs/preview-0.1.45-rc.2.md).
+
 ## Установите локально
 
 Установите на Linux Bash, Python 3.11 или новее, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) и [плагин Docker Compose](https://docs.docker.com/compose/install/linux/) версии 2.24 или новее. Проверка исходников работает без Docker. Для сборки приложений нужен доступ к GitHub, Docker Hub, npm, PyPI и репозиториям системных пакетов.

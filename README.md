@@ -6,6 +6,8 @@ Run your own online store on Linux. 1sell includes a storefront for buyers, a da
 
 **Testing preview.** [1sell v0.1.45-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.1) is for local testing with synthetic data. See the [preview notes](docs/preview-0.1.45-rc.1.md). This installation keeps external integrations, provider sign-in, email, external payments and AI services disabled.
 
+Choose a published build from [Releases](https://github.com/msrv-1sell/1sell/releases). The [0.1.45-rc.2 candidate notes](docs/preview-0.1.45-rc.2.md) cover the database change and rollback checks.
+
 ## Install locally
 
 On Linux, install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](https://docs.docker.com/engine/install/) and the [Docker Compose plugin](https://docs.docker.com/compose/install/linux/) 2.24 or newer. Source verification works without Docker. Building the applications requires access to GitHub, Docker Hub, npm, PyPI and system package repositories.

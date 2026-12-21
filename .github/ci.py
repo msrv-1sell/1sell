@@ -22,6 +22,7 @@ STAGES = {
     b"Checking dependencies.": "DEPENDENCIES",
     b"Starting PostgreSQL and creating separate database roles.": "DATABASE",
     b"Restoring the database, media and queue into new volumes.": "READ_COPY",
+    b"Reversing the empty evidence migration on the restored copy.": "EMPTY_EVIDENCE_ROLLBACK",
     b"Applying Core migrations.": "MIGRATE",
     b"Creating the first shop owner.": "FIRST_OWNER",
     b"Starting services and verifying HTTPS.": "START_HTTPS",
@@ -196,6 +197,37 @@ def running_build(manifest):
     return images
 
 
+def protected_rollback(manifest, smoke):
+    """Run only on this workflow's disposable project, after a successful clean rollback."""
+    check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
+    run("REPEAT_UPGRADE", INSTALL, "update")
+    baseline = running_build(manifest)
+    copy = Path(run("BACKUP_WITHOUT_EVIDENCE", INSTALL, "backup").decode().strip())
+    run("VERIFY_COPY", INSTALL, "verify-backup", copy)
+    state = Path(".local/state.json").read_bytes()
+    storage = volumes()
+    psql = (INSTALL, "compose", "exec", "-T", "postgres", "psql", "-XqAt", "-U", "postgres",
+            "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c")
+    run("FIXTURE_OTHER_SHOP", *psql, """
+        INSERT INTO tenants(id, name) VALUES ('fixture-other', 'Synthetic');
+        INSERT INTO hosting_legal_verifications
+            (id, tenant_id, plan, sequence, evidence_sha256, signer_sha256, claims)
+        VALUES (gen_random_uuid(), 'fixture-other', 'pro', 1, repeat('a',64), repeat('b',64), '{}');
+    """)
+    for action, args in (("rollback", []), ("restore", [copy])):
+        result = subprocess.run([INSTALL, action, *args, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
+        check(result.returncode == 1 and b"Cannot replace hosting evidence." in result.stderr
+              and b"Quiescing writers." not in result.stderr, action.upper() + "_DENIED")
+        check(Path(".local/state.json").read_bytes() == state and volumes() == storage
+              and running_build(manifest) == baseline, action.upper() + "_UNCHANGED")
+    check(run("EVIDENCE", *psql, """
+        SELECT count(*) FROM hosting_legal_verifications WHERE tenant_id='fixture-other';
+    """).strip() == b"1", "EVIDENCE_RETAINED")
+    run("PROTECTED_ORDER", sys.executable, "-IB", smoke, "--verify")
+    media("PROTECTED_MEDIA")
+    run("PROTECTED_REVOCATION", *TEMPLATE, "rollback")
+
+
 def upgrade():
     # Keep the original API test and state format throughout. Never recreate the order.
     current = Path.cwd()
@@ -205,6 +237,7 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
+    check(old["release"] == "0.1.45-rc.1" and new["release"] != old["release"], "ROLLBACK_BASE")
     changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
     check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
     run("INSTALL_PREVIOUS", INSTALL)
@@ -228,12 +261,13 @@ def upgrade():
             storefront_mounts(enabled=True)
         else:
             check(images == baseline, "ORIGINAL_IMAGES")
-            storefront_mounts(enabled=False)
+            storefront_mounts(enabled=True)
             run("ROLLED_BACK_STOREFRONT_ENTITLEMENT", *TEMPLATE, "rollback")
         check(owner() == password, action.upper() + "_PASSWORD")
         media(action.upper() + "_MEDIA")
         run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
             original / "tests/smoke.py", "--verify")
+    protected_rollback(after, original / "tests/smoke.py")
 
 
 if __name__ == "__main__":
