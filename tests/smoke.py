@@ -252,6 +252,19 @@ def paid_listings(page, locale):
                 "paid marketplace terms and access")
 
 
+def publisher_details(container, locale, title, publisher, verified):
+    ru = locale == "ru"
+    source = container.get_by_role("region", name=title + " · 1.0.0", exact=True)
+    prefix = "Сведения поставщика" if ru else "Information from the publisher"
+    source.get_by_text(prefix + " · " + publisher, exact=True).wait_for()
+    badge = source.locator(".storefront-policy-verified")
+    require(badge.count() == int(verified), "extension check publisher verification")
+    if verified:
+        require(badge.is_visible() and badge.inner_text() ==
+                ("Сведения проверены 1sell" if ru else "Verified by 1sell"), "extension check verified badge")
+    return source
+
+
 def extension_check(page, origin, width):
     """Browse the local registry and preview a layout without publishing or connecting."""
     from playwright.sync_api import expect
@@ -336,6 +349,8 @@ def extension_check(page, origin, width):
             button.press("Enter")
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
+            publisher_details(dialog, locale, label.split(" · ")[1],
+                              "1sell" if selectable else "Studio Demo", selectable)
             review = dialog.locator(".storefront-review-summary")
             review.wait_for()
             expected = (["What stays in your shop", "What goes out of view or may be lost", "What to save first"]
@@ -355,6 +370,24 @@ def extension_check(page, origin, width):
                     "extension check template access")
             page.keyboard.press("Escape")
             dialog.wait_for(state="hidden")
+        name = "Independent Demo" if locale == "en" else "Независимая витрина"
+        opener = page.get_by_role("button", name=template.split(" · ")[0] + " · " + name, exact=True)
+        expect(opener).to_be_enabled()
+        opener.press("Enter")
+        source = publisher_details(dialog, locale, name, "Independent Demo", False)
+        for value in (("External storage", "retention and deletion schedule is unknown",
+                       "copy the directory Forma generated") if locale == "en" else
+                      ("Внешнее хранилище", "Срок хранения и удаления у внешнего хостинга неизвестен",
+                       "скопируйте каталог, который создала Forma")):
+            source.get_by_text(value).wait_for()
+        require(dialog.locator("button.appearance-primary").count() == 0,
+                "extension check independent storefront selection")
+        disclosure = source.locator("summary")
+        disclosure.press("Enter")
+        require(source.locator("details[open]").count() == 1, "extension check disclosure")
+        fits()
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
         if locale == "en":
             page.locator('a[lang="ru"]').press("Enter")
     page.get_by_role("link", name="К магазину", exact=True).press("Enter")
@@ -365,7 +398,60 @@ def extension_check(page, origin, width):
     print(f"EXTENSIONS_{width}_VERIFIED", file=sys.stderr, flush=True)
 
 
-def browser(store, admin, state, owner, *, create=False, retry=False, manual=False):
+def review_publication(page, origin, store, locale, width):
+    """Only on the disposable shop. Cancel the change before approving a fresh review."""
+    from playwright.sync_api import expect
+
+    def button(label):
+        return page.get_by_role("button", name=label, exact=True)
+
+    def stage(step):
+        print(f"EXTENSIONS_{width}_{step}", file=sys.stderr, flush=True)
+
+    ru = locale == "ru"
+    title = "Базовая витрина" if ru else "Starter Basic"
+    page.set_viewport_size({"width": width, "height": 900})
+    before = fetch(store, "/api/appearance")
+    require(before["version"] is None, "extension check expected a new store")
+    require(page.goto(origin + "/shops/default/appearance?lang=" + locale).ok, "extension check editor")
+    preview = button(("Предпросмотр" if ru else "Preview") + " · " + title)
+    expect(preview).to_be_enabled()
+    preview.press("Enter")
+    publisher_details(page.get_by_role("dialog"), locale, title, "1sell", True)
+    button("Выбрать для черновика" if ru else "Choose for draft").click()
+    stage("POLICIES")
+    review = page.get_by_label("Я проверил последствия для выбранной витрины" if ru else
+                               "I reviewed the consequences for the selected storefront", exact=True)
+    expect(review).not_to_be_checked()
+    review.check()
+    button("Сохранить черновик" if ru else "Save draft").click()
+    page.get_by_text("Черновик сохранён." if ru else "Draft saved.", exact=True).wait_for()
+    stage("DRAFT")
+    publish = "Опубликовать черновик" if ru else "Publish draft"
+    opener = button(("Проверить последствия" if ru else "Review consequences") + " · " + publish)
+    confirm = page.get_by_label("Я проверил эту версию в предпросмотре" if ru else
+                                "I reviewed this version in the preview", exact=True)
+    for cancel in (True, False):
+        expect(opener).to_be_enabled()
+        opener.press("Enter")
+        publisher_details(page.locator(".storefront-review-control"), locale, title, "1sell", True)
+        expect(confirm).not_to_be_checked()
+        confirm.check()
+        if cancel:
+            button("Отменить" if ru else "Cancel").click()
+            opener.wait_for()
+            require(fetch(store, "/api/appearance") == before, "extension check cancelled publication")
+            stage("CANCELLED")
+        else:
+            button(publish).click()
+            page.get_by_text("Оформление опубликовано." if ru else "Appearance published.", exact=True).wait_for()
+    public = fetch(store, "/api/appearance")
+    require(public["version"] and public["settings"]["storefront_id"] == "starter-basic"
+            and public["settings"]["storefront_version"] == "1.0.0", "extension check publication")
+    stage("PUBLISHED")
+
+
+def browser(store, admin, state, owner, *, create=False, retry=False, manual=False, review=False):
     from playwright.sync_api import sync_playwright
 
     # Trust only the generated certificate's public key in this browser.
@@ -430,6 +516,8 @@ def browser(store, admin, state, owner, *, create=False, retry=False, manual=Fal
                     page.locator("#first-steps").get_by_text("Товары добавлены", exact=True).wait_for()
                 page.locator('.shop-navigation a[href="#catalog"]').press("Enter")
                 page.locator("#catalog th").filter(has_text=title).wait_for()
+                if create and review:
+                    review_publication(page, origin, store, "ru" if retry else "en", 390 if retry else 1440)
                 if create:
                     print("SELLER_CATALOG", file=sys.stderr, flush=True)
                 if not create:
@@ -461,8 +549,10 @@ def main():
         mode.add_argument("--" + name, action="store_const", const=name, dest="action")
     parser.add_argument("--browser", action="store_true", help="use Playwright Chromium for UI checks")
     parser.add_argument("--retry", action="store_true", help="lose the checkout response and retry the same order")
+    parser.add_argument("--review", action="store_true", help="cancel then publish Starter Basic on a new test shop")
     args = parser.parse_args()
     require(not args.retry or (args.browser and args.action == "create"), "use --retry with --create --browser")
+    require(not args.review or (args.browser and args.action == "create"), "use --review with --create --browser")
     action = args.action
     if args.browser and action == "mark":
         parser.error("--browser is for --create and --verify")
@@ -490,7 +580,7 @@ def main():
         state = {"sample": secrets.token_hex(8)}
         if args.browser:
             seller("empty", state, owner)
-            browser(store, admin, state, owner, create=True, retry=args.retry,
+            browser(store, admin, state, owner, create=True, retry=args.retry, review=args.review,
                     manual=settings.get("CHECKOUT_FORMAT") in ("manual-v1", "manual-v2"))
             state["product"] = seller("inspect", state, owner)
         else:

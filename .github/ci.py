@@ -84,7 +84,8 @@ def run(code, *command):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
-        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|PAID_LISTINGS|GALLERY|VERIFIED)", line):
+        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|PAID_LISTINGS|GALLERY|VERIFIED|"
+                        rb"POLICIES|DRAFT|CANCELLED|PUBLISHED)", line):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
                          rb"RESUME_AFTER_RESTORE|VERIFY_ROLLBACK)", line) or line in TEMPLATE_FAILURES):
@@ -178,17 +179,31 @@ def filtered_checkout():
                 client.close()
 
 
+def declarations():
+    run("CORE_SNAPSHOT", INSTALL, "compose", "exec", "-T", "core", "python", "-IB",
+        "scripts/sync_storefront_policies.py")
+    manifest = run("CLIENT_DECLARATION", INSTALL, "compose", "exec", "-T", "storefront",
+                   "node", "-e", "process.stdout.write(require('fs').readFileSync('1sell.storefront.json'))")
+    build = json.loads(Path(".local/state.json").read_bytes())["BUILD_ID"]
+    source = Path(".local/releases") / build / "1sell-storefront" / "1sell.storefront.json"
+    data = json.loads(manifest)
+    check(manifest == source.read_bytes() and data["id"] == "1sell-storefront"
+          and data["version"] == "0.1.0" and data["self_hosted"] is True and "verified" not in data,
+          "CLIENT_DECLARATION_EXACT")
+
+
 def install():
     check(not Path(".local").exists(), "EMPTY_INSTALLATION")
     run("CONFIG", INSTALL, "check-config")
     run("SOURCES", INSTALL, "verify-sources")
     run("INSTALL", INSTALL)
+    declarations()
     key = checkout_mode(True)
     schema_check(True)
     original = owner()
     flow = os.environ.get("CHECKOUT_FLOW")
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
-    run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", *(["--retry"] if flow == "retry" else []))
+    run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", "--review", *(["--retry"] if flow == "retry" else []))
     media("WRITE_MEDIA", write=True)
     filtered_checkout()
     run("REPEAT_INSTALL", INSTALL)
@@ -360,12 +375,9 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    same_schema = old["release"] == "0.1.46-rc.1"
-    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.2"
+    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2")
+    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.3"
           and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
-    if same_schema:
-        changed = {k for k, pin in new["components"].items() if old["components"].get(k) != pin}
-        check(changed == {"1sell-admin"}, "ONLY_DASHBOARD_CHANGED")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
     identity = run("ORIGINAL_IDENTITY", INSTALL, "identity")
@@ -395,10 +407,8 @@ def upgrade():
         expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
         run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
     active = running_build(after)
-    if same_schema:
-        check(active["1sell-admin"] != baseline["1sell-admin"], "DASHBOARD_UPDATED")
-    else:
-        check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
+    check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
+    declarations()
     check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
     check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")
     check(schema_check(True) == accounts, "ACCOUNTS_RETAINED")
@@ -415,10 +425,10 @@ def upgrade():
     updated = manual_records()
     check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
     if same_schema:
-        expect_refusal("NO_RC1_RESTORE", b"matching installer release", "restore", pre, "--confirm")
+        expect_refusal("NO_PREVIOUS_RESTORE", b"matching installer release", "restore", pre, "--confirm")
         before_rollback = volumes()
-        run("ROLLBACK_RC1", INSTALL, "rollback", "--confirm")
-        check(running_build(before) == baseline and before_rollback < volumes(), "RC1_IMAGES_NEW_VOLUMES")
+        run("ROLLBACK_0092", INSTALL, "rollback", "--confirm")
+        check(running_build(before) == baseline and before_rollback < volumes(), "PREVIOUS_IMAGES_NEW_VOLUMES")
         check(run("ROLLBACK_IDENTITY", INSTALL, "identity") == identity, "ROLLBACK_SAME_IDENTITY")
         check(schema_check(True) == accounts and owner() == password, "ROLLBACK_ACCOUNTS")
         seller_checkout("verify_buyer", buyer=buyer)

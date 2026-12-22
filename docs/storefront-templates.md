@@ -8,7 +8,11 @@ Run these commands from the installation directory as the account that owns it. 
 
 ## Before changing a template
 
-In the offline preview shipped with `0.1.46-rc.2`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
+Open the preview and check the name, version and publisher. The “Verified by 1sell” label applies only to the information for the displayed version. A publisher name alone does not imply verification. Read the storage, retention and export instructions. If anything is unknown, check with the publisher. Review the draft and publication separately. Cancelling publication keeps the current storefront live. Review the terms again when reopening the confirmation.
+
+The Core image build checks the pinned policy and schema digests. The [client declaration](https://github.com/msrv-1sell/1sell-storefront/blob/8c45fcf87518489bb124fc046b9ec15156800048/1sell.storefront.json) describes the application’s data, limitations and copy instructions. It does not register a template or grant access.
+
+In the offline preview shipped with `0.1.46-rc.3`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
 
 Before a planned change, take and verify a store backup during a quiet period. Writers pause briefly. Keep the copy protected.
 

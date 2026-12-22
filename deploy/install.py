@@ -56,8 +56,9 @@ RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9
 # rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
 RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
 RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842"
-# 0.1.46-rc.1 shares Core, checkout and schema 0092 with rc.2.
+# These two earlier 0.1.46 builds share checkout and schema 0092 with rc.3.
 RC1_046_MANIFEST = "378515540e505cc5bccd34b6b3eae15362bd12402bdd0b95564cc9deeba15018"
+RC2_046_MANIFEST = "ed3977cd950afcbf203f43f1dca74d6fe45cd9bda999179944c828add45a51b1"
 LEGACY = "legacy-v1"
 
 
@@ -227,7 +228,7 @@ def release(cfg):
 
 
 def compatible_0092():
-    return {RC1_046_MANIFEST, digest(LOCK)}
+    return {RC1_046_MANIFEST, RC2_046_MANIFEST, digest(LOCK)}
 
 
 def check_manual_build(cfg):
@@ -887,7 +888,7 @@ def check_update_source(old, confirmed):
     require(old.get(CHECKOUT) == MANUAL
             and digest(private(root / "versions.json")) in allowed
             and private(root / "schema").read_text() == expected and schema(old) == expected,
-            "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1 or current manual-v2 build.")
+            "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1, 0.1.46-rc.2 or current manual-v2 build.")
     if crossing:
         info("WARNING: Schema 0092 cannot roll back to 0086. Stop external traffic and retain a verified "
              "pre-upgrade backup. Recover rc.6 only in isolation. Never run both copies for customers.")
