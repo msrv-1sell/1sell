@@ -56,6 +56,8 @@ RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9
 # rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
 RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
 RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842"
+# 0.1.46-rc.1 shares Core, checkout and schema 0092 with rc.2.
+RC1_046_MANIFEST = "378515540e505cc5bccd34b6b3eae15362bd12402bdd0b95564cc9deeba15018"
 LEGACY = "legacy-v1"
 
 
@@ -224,12 +226,16 @@ def release(cfg):
     return HOME / "releases" / cfg["BUILD_ID"]
 
 
+def compatible_0092():
+    return {RC1_046_MANIFEST, digest(LOCK)}
+
+
 def check_manual_build(cfg):
     mode = cfg.get(CHECKOUT)
     if mode in RESERVING:
         allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, RC6_MANIFEST, digest(LOCK)}
         if SCHEMA in cfg:
-            allowed = {digest(LOCK)}
+            allowed = compatible_0092()
         require(digest(private(release(cfg) / "versions.json")) in allowed,
                 "Unrecognized manual checkout build. Use the matching installer.")
 
@@ -877,10 +883,11 @@ def check_update_source(old, confirmed):
     root = release(old)
     crossing = SCHEMA not in old
     expected = WITH_CHECKOUT if crossing else CURRENT_SCHEMA
+    allowed = {RC6_MANIFEST} if crossing else compatible_0092()
     require(old.get(CHECKOUT) == MANUAL
-            and digest(private(root / "versions.json")) == (RC6_MANIFEST if crossing else digest(LOCK))
+            and digest(private(root / "versions.json")) in allowed
             and private(root / "schema").read_text() == expected and schema(old) == expected,
-            "Unsupported update source. Use the exact 0.1.45-rc.6 manual-v2 build or this release.")
+            "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1 or current manual-v2 build.")
     if crossing:
         info("WARNING: Schema 0092 cannot roll back to 0086. Stop external traffic and retain a verified "
              "pre-upgrade backup. Recover rc.6 only in isolation. Never run both copies for customers.")

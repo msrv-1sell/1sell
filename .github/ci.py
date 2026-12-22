@@ -360,8 +360,12 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] == "0.1.45-rc.6" and new["release"] == "0.1.46-rc.1"
+    same_schema = old["release"] == "0.1.46-rc.1"
+    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.2"
           and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
+    if same_schema:
+        changed = {k for k, pin in new["components"].items() if old["components"].get(k) != pin}
+        check(changed == {"1sell-admin"}, "ONLY_DASHBOARD_CHANGED")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
     identity = run("ORIGINAL_IDENTITY", INSTALL, "identity")
@@ -374,32 +378,56 @@ def upgrade():
     seller_checkout("configure")
     seller_checkout("transfer")
     sample = manual_records()
-    accounts = schema_check(False)
+    accounts = schema_check(same_schema)
     old_volumes = volumes()
-    pre = Path(run("BACKUP_RC6", INSTALL, "backup").decode().strip())
-    run("VERIFY_RC6", INSTALL, "verify-backup", pre)
+    pre = Path(run("BACKUP_PREVIOUS", INSTALL, "backup").decode().strip())
+    run("VERIFY_PREVIOUS", INSTALL, "verify-backup", pre)
     check(pre.is_relative_to(current / ".local"), "BACKUP_LOCATION")
 
     current.rename(original)
     candidate.rename(current)
     (original / ".local").rename(current / ".local")
     os.chdir(current)
-    expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
-    run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
+    if same_schema:
+        expect_refusal("NO_MIGRATION_FLAG", b"Use update without", "update", "--confirm-schema-upgrade")
+        run("UPDATE_0092", INSTALL, "update")
+    else:
+        expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
+        run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
     active = running_build(after)
-    check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
+    if same_schema:
+        check(active["1sell-admin"] != baseline["1sell-admin"], "DASHBOARD_UPDATED")
+    else:
+        check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
     check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
     check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")
     check(schema_check(True) == accounts, "ACCOUNTS_RETAINED")
     seller_checkout("verify_buyer", buyer=buyer)
     check(manual_records() == sample and owner() == password, "CHECKOUT_RETAINED")
-    check_older_installer(original, b"Unexpected settings.")
+    if same_schema:
+        check_older_installer(original, b"Unrecognized manual checkout build", with_manifest=True)
+    else:
+        check_older_installer(original, b"Unexpected settings.")
     checkout_mode(True)
     filtered_checkout()
     media("UPDATE_MEDIA")
     seller_checkout("edit")
     updated = manual_records()
     check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
+    if same_schema:
+        expect_refusal("NO_RC1_RESTORE", b"matching installer release", "restore", pre, "--confirm")
+        before_rollback = volumes()
+        run("ROLLBACK_RC1", INSTALL, "rollback", "--confirm")
+        check(running_build(before) == baseline and before_rollback < volumes(), "RC1_IMAGES_NEW_VOLUMES")
+        check(run("ROLLBACK_IDENTITY", INSTALL, "identity") == identity, "ROLLBACK_SAME_IDENTITY")
+        check(schema_check(True) == accounts and owner() == password, "ROLLBACK_ACCOUNTS")
+        seller_checkout("verify_buyer", buyer=buyer)
+        check(manual_records() == updated, "ROLLBACK_KEPT_LATEST_CHECKOUT")
+        checkout_mode(True)
+        filtered_checkout()
+        media("ROLLBACK_MEDIA")
+        seller_checkout("check")
+        return
     expect_refusal("NO_DOWNGRADE", b"Cannot roll back schema 0092", "rollback", "--confirm")
     expect_refusal("NO_RC6_RESTORE", b"matching installer release", "restore", pre, "--confirm")
     check(running_build(after) == active and manual_records() == updated, "NO_ROLLBACK_DATA_LOSS")

@@ -8,6 +8,15 @@ permissions:
 jobs:
   upgrade:
     if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: 0.1.45-rc.6
+            previous: "333a33611651b40806d820c4fa1c1fab630b0796"
+          - release: 0.1.46-rc.1
+            previous: "0ad6dff329781acf435e87c43b69b4f82bca9b40"
+    name: Upgrade from ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
@@ -24,7 +33,7 @@ jobs:
           python-version: '3.12'
       - name: Extract a verified ancestor and the proposed upgrade
         env:
-          PREVIOUS: "333a33611651b40806d820c4fa1c1fab630b0796"  # v0.1.45-rc.6
+          PREVIOUS: ${{ matrix.previous }}
         shell: bash
         run: |
           set -euo pipefail
@@ -34,7 +43,7 @@ jobs:
           git merge-base --is-ancestor "$PREVIOUS" HEAD
           git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
           git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
-      - name: Verify the one-way upgrade and recover the original snapshot separately
+      - name: Verify the upgrade, recovery boundary and data after rollback or restore
         shell: bash
         env:
           RUNNER_KIND: ${{ runner.environment }}

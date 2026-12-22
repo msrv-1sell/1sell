@@ -254,6 +254,8 @@ def paid_listings(page, locale):
 
 def extension_check(page, origin, width):
     """Browse the local registry and preview a layout without publishing or connecting."""
+    from playwright.sync_api import expect
+
     writes = []
 
     def observe(request):
@@ -328,7 +330,10 @@ def extension_check(page, origin, width):
         page.locator(f'main[lang="{locale}"]').wait_for()
         fits()
         for label, selectable in ((template, True), (paid, False)):
-            page.get_by_role("button", name=label, exact=True).press("Enter")
+            # The server renders a disabled control until the client can handle Enter.
+            button = page.get_by_role("button", name=label, exact=True)
+            expect(button).to_be_enabled()
+            button.press("Enter")
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
             review = dialog.locator(".storefront-review-summary")

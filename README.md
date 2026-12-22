@@ -4,9 +4,9 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use [1sell 0.1.46-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.46-rc.1) only on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.46-rc.1.md).
+**Testing preview.** Use 1sell only on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [0.1.46-rc.2 release notes and limitations](docs/preview-0.1.46-rc.2.md).
 
-**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading to schema 0092 is one way and requires 0.1.45-rc.6 with reserved checkout. Read the [update and recovery procedure](docs/operations.md#update) first.
+**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading from 0.1.46-rc.1 keeps schema 0092. The move to 0092 from 0.1.45-rc.6 with reserved checkout is one way. Read the [update and recovery procedure](docs/operations.md#update) first.
 
 ## Install locally
 
@@ -16,12 +16,12 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download [1sell-installer-0.1.46-rc.1.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.1/1sell-installer-0.1.46-rc.1.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.1/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
+Find 0.1.46-rc.2 on the [releases page](https://github.com/msrv-1sell/1sell/releases). If it is not listed yet, wait for publication. In [previous version 0.1.46-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.46-rc.1) the first preview action could be lost on a slow connection. Download `1sell-installer-0.1.46-rc.2.tar.gz` and `SHA256SUMS` from rc.2 into an empty directory. Stop if checksum verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
-tar -xzf 1sell-installer-0.1.46-rc.1.tar.gz &&
-cd 1sell-0.1.46-rc.1
+tar -xzf 1sell-installer-0.1.46-rc.2.tar.gz &&
+cd 1sell-0.1.46-rc.2
 ```
 
 If you have already extracted the verified installer, open that directory. Check the `release` field in [`versions.json`](versions.json) before continuing.
@@ -29,7 +29,7 @@ If you have already extracted the verified installer, open that directory. Check
 ### From Git
 
 ```sh
-git clone --branch v0.1.46-rc.1 --single-branch https://github.com/msrv-1sell/1sell.git &&
+git clone --branch v0.1.46-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git &&
 cd 1sell
 ```
 

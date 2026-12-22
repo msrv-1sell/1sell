@@ -8,7 +8,7 @@ Run these commands from the installation directory as the account that owns it. 
 
 ## Before changing a template
 
-In the offline preview shipped with `0.1.46-rc.1`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
+In the offline preview shipped with `0.1.46-rc.2`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
 
 Before a planned change, take and verify a store backup during a quiet period. Writers pause briefly. Keep the copy protected.
 

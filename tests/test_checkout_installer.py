@@ -203,6 +203,39 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
         self.assertNotEqual(cfg["DATA_ID"], active["DATA_ID"])
 
+    def test_rc1_round_trip_requires_exact_manifest_schema_and_mode(self):
+        active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
+        prior = {**self.previous, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
+        self.sql.return_value = app.CURRENT_SCHEMA
+        app.write(self.home / "previous.json", prior)
+        for cfg in (active, prior):
+            root = app.release(cfg)
+            app.write(root / "schema", app.CURRENT_SCHEMA.encode())
+            app.write(root / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
+            app.write(root / "checkout.mode", app.MANUAL.encode())
+            app.write(root / "checkout.key", os.urandom(32).hex().encode())
+        manifest = app.release(prior) / "versions.json"
+        app.write(manifest, b"synthetic 0092 rc.1")
+        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+            app.deploy("update", prior)
+        with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
+            app.deploy("rollback", active)
+        with patch.object(app, "RC1_046_MANIFEST", app.digest(manifest)), patch.object(app, "migrate") as migrate:
+            with self.assertRaisesRegex(app.Failure, "Use update without"):
+                app.deploy("update", prior, confirm_schema=True)
+            app.write(app.release(prior) / "checkout.mode", app.LEGACY.encode())
+            with self.assertRaisesRegex(app.Failure, "checkout format"):
+                app.deploy("rollback", active)
+            self.snapshot.assert_not_called()
+            app.write(app.release(prior) / "checkout.mode", app.MANUAL.encode())
+            restored = app.deploy("rollback", active)
+            self.assertEqual(restored["BUILD_ID"], prior["BUILD_ID"])
+            self.assertNotEqual(restored["DATA_ID"], active["DATA_ID"])
+            migrate.assert_called_once_with(restored, self.copy, downgrade_build=None)
+            upgraded = app.deploy("update", restored)
+            self.assertEqual(upgraded[app.SCHEMA], app.CURRENT_SCHEMA)
+            self.assertNotEqual(restored["DATA_ID"], upgraded["DATA_ID"])
+
     def test_wrong_schema_in_dump_stops_before_alembic_and_restarts_original(self):
         self.sql.side_effect = [app.WITH_CHECKOUT, app.WITH_EVIDENCE]
         self.volumes.side_effect = [3, 0]
