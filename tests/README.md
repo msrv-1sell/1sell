@@ -1,5 +1,7 @@
 # Local installation smoke test
 
+The separate `python3 -IB tests/nginx_cookies.py` check uses the cached, pinned Nginx image from `compose.yaml` after setup. It requires Docker and OpenSSL. It runs with networking disabled, temporary Unix sockets, a test TLS certificate and synthetic cookie values. It reads no installation data. To use a local Nginx binary without Docker, pass `--nginx /path/to/nginx` as a regular user.
+
 Run this only in a clean, **disposable** installation on loopback. Keep the installer defaults for the owner, hostnames and generated TLS certificate. Disable external integrations. The test writes a real product, guest cart and order in the local database. It never requests payment or shipment.
 
 Use the same Python 3.11+ environment for each command. The API checks use the standard library. The browser checks also need OpenSSL, Playwright and its Chromium headless shell. Install those test tools in a disposable environment before isolating the test network. The workflow pins its Playwright version.

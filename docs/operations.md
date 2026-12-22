@@ -12,6 +12,7 @@ The UUID lives in the owner-only file `.local/installation-identity.json`. Keep 
 
 ## Protect the installation
 
+- Ports do not isolate cookies in a browser. In the local demo, the browser can send cookies for `localhost` to both 8443 and 9443 when the path matches. Nginx removes the seller session from storefront and media requests and forwards only the production seller session to the dashboard. Use distinct hostnames for browser-level cookie separation. The demo keeps the shared hostname.
 - Limit access to the host, Docker and the seller dashboard. Restrict access to `.local/state.json`, `.local/owner.json` and `.local/tls/server.key`. Keep the `.local` directory outside version control and public web paths.
 - Keep PostgreSQL, Redis and Core off public interfaces. The Compose deployment uses internal networks for the applications. Only Nginx joins the edge network and publishes the storefront and dashboard over HTTPS. Review the published ports after changes to Docker or the firewall.
 - External integrations, provider sign-in, email, external payments and AI services are outside the preview setup. Keep them disabled for local and recovery tests.

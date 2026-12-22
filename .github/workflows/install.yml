@@ -51,6 +51,10 @@ jobs:
           python3 -IB tests/test_schema_rollback.py
           python3 -IB tests/test_checkout_installer.py
           python3 -IB .github/ci.py install
+      - name: Check cookie separation with the installed Nginx image
+        run: |
+          cd "$RUNNER_TEMP/onesell"
+          python3 -IB tests/nginx_cookies.py
       - name: Publish with a synthetic signed storefront template, save a copy and revoke
         shell: bash
         run: |
