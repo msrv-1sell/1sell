@@ -4,7 +4,7 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use 1sell only on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [0.1.46-rc.3 release notes and limitations](docs/preview-0.1.46-rc.3.md).
+**Testing preview.** Use [1sell 0.1.46-rc.3](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.46-rc.3) only on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [0.1.46-rc.3 release notes and limitations](docs/preview-0.1.46-rc.3.md).
 
 **Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading from 0.1.46-rc.1 or 0.1.46-rc.2 keeps schema 0092. The move to 0092 from 0.1.45-rc.6 with reserved checkout is one way. Read the [update and recovery procedure](docs/operations.md#update) first.
 
@@ -16,7 +16,7 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Find 0.1.46-rc.3 on the [releases page](https://github.com/msrv-1sell/1sell/releases). If it is not listed yet, wait for publication. Download `1sell-installer-0.1.46-rc.3.tar.gz` and `SHA256SUMS` from rc.3 into an empty directory. Stop if checksum verification fails.
+Download [1sell-installer-0.1.46-rc.3.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.3/1sell-installer-0.1.46-rc.3.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.3/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
