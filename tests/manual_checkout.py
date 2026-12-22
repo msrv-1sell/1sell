@@ -22,7 +22,23 @@ def request(path, method="GET", body=None, headers=None, status=200):
 
 
 def exercise():
-    owner, state, action = json.load(sys.stdin)
+    owner, state, action, buyer = json.load(sys.stdin)
+    if action in ("seed_buyer", "verify_buyer"):
+        assert buyer["email"] == "buyer@example.com"
+        if action == "seed_buyer":
+            # Fixture only. No registration request, mail or provider contact.
+            sys.path.insert(0, "/app")
+            from src.core.api.auth import _hash_password
+            from src.core.db import session_scope
+            from src.core.repositories.users import UsersRepository
+
+            with session_scope(tenant_id="default") as session:
+                users = UsersRepository(session)
+                users.confirm(users.create(buyer["email"], _hash_password(buyer["password"])))
+        token = request("/api/v1/auth/login", "POST", buyer)["access_token"]
+        result = request("/api/v1/auth/me", headers={"Authorization": "Bearer " + token})
+        assert result["email"] == buyer["email"]
+        return
     if action == "filter":
         # A channel name is not an integration credential.
         for channel in ("web", "test-import"):
@@ -52,6 +68,10 @@ def exercise():
     else:
         request(original, headers=auth, status=404)
     method = request(settings, headers=auth)
+    if action == "recovered":
+        assert method["version"] == 2 and method["on_receipt"]["reserve_hours"] == 24
+        assert method["bank_transfer"]["enabled"] and method["bank_transfer"]["reserve_hours"] == 72
+        return
     if action == "edit":
         assert method["version"] == 2
         method["expected_version"] = method.pop("version")

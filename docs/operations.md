@@ -48,7 +48,7 @@ Copy the complete private backup directory, including `SHA256SUMS`, to separate 
 
 In a new directory, check out the installer revision that matches the backup’s `versions.json`. Do not run `./install.sh` before restoring. Put the complete backup in an owner-only directory and verify it. Use a disposable or isolated host for recovery tests and make sure no live providers are reachable.
 
-The installer uses the backup’s Compose project name, DNS names and ports. The project and ports must be free on the target host. In a new installation directory you can choose a distinct project with `COMPOSE_PROJECT_NAME` on the restore command. To replace the data of an existing installation, use its existing project. If the backup used an external bind address, explicitly pass that same `BIND_ADDRESS` on the restore command. The new project name does not change the stored hostnames or ports.
+The installer uses the backup’s Compose project name, DNS names and ports. The project and ports must be free on the target host. In a new installation directory you can choose a distinct project with `COMPOSE_PROJECT_NAME` on the restore command. **Restore cannot overwrite active volumes**. Never connect two copies of the shop to customers or external systems. If the backup used an external bind address, explicitly pass that same `BIND_ADDRESS` on the restore command. The new project name does not change the stored hostnames or ports.
 
 ```sh
 ./install.sh verify-backup /secure/backups/onesell-copy
@@ -61,13 +61,17 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 
 ## Update
 
-1. Keep the current installer revision and a verified external backup. Rehearse the update against an isolated restore first.
-2. In the same installation directory, check out the target 1sell revision. Keep `.local` in place and verify the pinned sources with `./install.sh verify-sources`.
-3. Run `./install.sh update` in a maintenance window. The installer prepares the new build, saves a pre-update backup and migrates a copy into new volumes. If activation fails, it restarts the previous instance when its volumes are available. Confirm that the storefront, owner sign-in, product media and a test order work before resuming normal traffic.
+**The move from 0086 to 0092 is one way.** The first owner receives a revision that 0086 cannot preserve. Only the exact `0.1.45-rc.6` installer with reserved checkout and the direct order filter (`manual-v2`) is supported. Check `release` in its `versions.json` and `CHECKOUT_FORMAT` in its private `.local/state.json`. Do not print the whole file or edit these markers.
 
-After an update, the old volumes, images and backups remain available. Once the new version is accepted, verify an independent backup and identify the exact unused resources before manual cleanup. Keep the current volumes, the previous build needed for rollback and the recovery copies. Avoid blanket Docker pruning.
+1. Rehearse in isolation with synthetic data. Close customer access and pause imports and all other writes. Keep both instances closed to new orders until verification is complete.
+2. **While still on rc.6**, [make and verify a backup](#back-up). Keep it separately with the matching installer. Rehearse restoring rc.6 in an isolated empty project and stop the rehearsal copy. Separately protect the [installation identity and entitlement ledger](storefront-templates.md#recovery).
+3. In the original installation directory replace only the installer files with the verified new release. Preserve `.local`. Run `./install.sh verify-sources`. A plain `./install.sh update` warns and stops before downtime. After reviewing the warning run the following command once.
 
-If you enabled a signed storefront template, keep its separate operator ledger current. See [Offline storefront templates](storefront-templates.md) before restoring or rolling back.
+```sh
+./install.sh update --confirm-schema-upgrade
+```
+
+The installer builds the applications, saves an additional pre-upgrade backup and migrates a copy into new volumes. If activation fails it attempts to restart the previous installation on its original volumes. Retain the volumes and backups. Verify which instance is running. Check owner sign-in, staff, products, stock, orders, reservations, payment terms and confirmations, media and appearance. Ensure that only one instance is serving before restoring access. For a repeat update of this same build on 0092 use `./install.sh update` without the transition flag.
 
 ## Order entry points
 
@@ -79,32 +83,10 @@ Before upgrading, pause external writes and identify any clients calling Core di
 
 ## Enable reservations in an existing shop
 
-Skip this step for a fresh rc.6 installation. A normal update from [rc.5](preview-0.1.45-rc.5.md) or [rc.4](preview-0.1.45-rc.4.md) retains your checkout mode, settings, orders and reservations. If reservations are already enabled, use only `./install.sh update`. When upgrading from [rc.3](preview-0.1.45-rc.3.md) or rc.2 (schema 0085), a plain `./install.sh update` retains legacy checkout **without stock reservations**. From rc.1, first upgrade to rc.3 using its instructions, verify the data and make a separate backup.
-
-Stop incoming orders and external writes before the transition. Reconcile all outstanding orders against stock on hand. Existing orders receive no retroactive reservations, payment terms or confirmations. Check that the quantity offered for sale already accounts for commitments on those orders.
-
-To opt in, use this command **instead of** the normal update or during the next maintenance window while the shop is still in legacy mode. It updates the applications and activates reservations. Verify the [available payment methods](install.md#check-manual-payment) before reopening. Later updates retain the selected mode.
-
-```sh
-./install.sh update --enable-checkout --confirm
-```
-
-The installer generates a dedicated key for the storefront server and Core. Docker access and access to `.local` can expose secrets. Keep `compose config` and `inspect` output private. Never copy the key to a browser or edit the settings manually. If the key is lost, stop and restore a verified backup in a separate empty project. Restoration generates a new key. A failure in the new mode must never trigger resubmission through the legacy path.
+Fresh installations already reserve stock. If rc.6 still uses legacy checkout without reservations, first reconcile outstanding orders and stock and follow the [rc.6 transition instructions using rc.6](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.6/docs/operations.md#enable-reservations-in-an-existing-shop). Verify the orders, payment settings and a new backup. Earlier orders receive no retroactive reservation.
 
 ## Roll back
 
-Run `./install.sh rollback --confirm` with the current installer in a maintenance window. Keep both local builds, their images and a verified independent backup. A same-schema rollback uses a fresh copy of the current data.
+**There is no downgrade to rc.6 after migration.** The command `./install.sh rollback --confirm` only works between compatible local builds of this release on schema 0092. It creates fresh volumes from current data. Never use an old installer with the new database.
 
-**Before returning from reserved checkout to rc.4 or an earlier Core, stop direct clients and isolate Core.** The previous Core can accept a new direct order without checking import permission or reserving stock. The normal command stops before taking the shop offline. Only in an isolated rehearsal, after reviewing the risk, run `./install.sh rollback --confirm --allow-unfiltered-core`. This acknowledgement keeps data checks in force. If isolation is impossible, keep the current build.
-
-If rc.5 was the previous build, run the normal rollback command using the rc.6 installer. Both builds use the same filtered Core. The previous dashboard may show an outdated sales status. Check the regional listing for current terms. A compatible rollback to rc.5 or rc.4 with reservations enabled preserves current orders, reservations, payment terms and confirmations on a copy of schema 0086. An application rollback within 0086 cannot switch checkout modes. Check outstanding orders and the settings version. Run `./install.sh update` to reapply rc.6.
-
-Rollback from `0086_on_prem_manual_payments` to `0085_paid_legal_evidence` requires the original version 1 settings and no history of reservations, payments, refunds, order payment snapshots or confirmations in any shop. These checks also apply when replacing active data from a backup. Even a cancelled reserved order or changing the settings and then restoring their original values prevents that transition. In-place restore requires matching checkout modes.
-
-The earlier pair is `0085_paid_legal_evidence` to `0084_seller_legal_receipts`. For that transition, both hosting journals must be empty across all shops. Skipping a revision is unsupported.
-
-The installer checks before and after stopping writers and again on the rollback copy. Only the newer Core runs the guarded downgrade on that copy. The previous Core must then report the expected schema. If migration fails, the installer tries to restart the original volumes.
-
-An entry in either `hosting_legal_verifications` or `hosting_invoice_settlements` blocks the 0085 to 0084 downgrade and in-place backup replacement. An unavailable check also blocks the operation. Do not remove entries, delete volumes or switch to an older installer to bypass the checks. Stop external writers for the entire maintenance window. The installer cannot check a database whose volumes have already been lost.
-
-For emergency recovery, restore the latest verified backup with the matching installer in a **separate empty project**. Before switching traffic, reconcile orders, reservations, payment confirmations, both journals, source documents and any changes since the backup. Retain the original installation and operator records until recovery is verified.
+For emergency recovery keep both copies closed to traffic. Stop the new instance with `./install.sh compose down` without removing volumes. In a **separate empty project**, use the original rc.6 installer to [restore the pre-upgrade backup](#restore). It lacks changes made after the snapshot. Reconcile all subsequent orders, payments, stock, owner and staff accounts and revocations before selecting the single active instance. Keep integrations off until discrepancies are resolved. If recovery is unverified, retain the original volumes and keep access closed.

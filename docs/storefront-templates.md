@@ -2,13 +2,13 @@ English · [Русский](storefront-templates.ru.md) · [Operations](operatio
 
 # Offline storefront templates
 
-The 0.1.45 release candidate can use the declarative Studio Pro preview in a self-hosted installation. The standard storefront remains available when the installation has no entitlement or the confirmation has expired. The preview uses the existing storefront renderer. It contains presentation settings such as theme, accent and layout.
+The 0.1.46 release candidate can use the declarative Studio Pro preview in a self-hosted installation. The standard storefront remains available when the installation has no entitlement or the confirmation has expired. The preview uses the existing storefront renderer. It contains presentation settings such as theme, accent and layout.
 
 Run these commands from the installation directory as the account that owns it. This preview uses Linux Docker Engine with ordinary host UID and GID bind mounts. Core runs as UID 10001 and receives read-only access to the operator's inputs and ledger. Initialization and import use the same local Core image in a temporary container with networking disabled. No private signing key is needed on the shop server.
 
 ## Before changing a template
 
-In the offline preview shipped with `0.1.45-rc.6`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
+In the offline preview shipped with `0.1.46-rc.1`, a template change leaves products, orders, appearance settings and publication history in the shop. Customers can see the standard layout instead of the paid layout after a version change, suspension, revocation or expiry. **A replacement card (`import --card`) is shared by the installation.** Check every shop that uses the old version before replacing it. Each shop needs its own valid entitlement and publication for the new version.
 
 Before a planned change, take and verify a store backup during a quiet period. Writers pause briefly. Keep the copy protected.
 
@@ -61,4 +61,4 @@ Restoring data on an existing installation suspends paid templates. A new restor
 ./install.sh storefront-template resume --confirm-current-ledger
 ```
 
-Rollback keeps the current operator state. An earlier Core without entitlement support uses its standard layout for Studio Pro. Avoid restoring an earlier operator directory or a whole-host snapshot containing it. The offline installer cannot distinguish a manually rolled-back ledger from the current ledger. A missing ledger blocks initialization and resume for an already provisioned identity. If recovery is impossible, keep the old entitlement suspended and arrange a new verified binding for a separate installation. The preview provides no local reset or license transfer command.
+Rollback keeps the current operator state. This installer does not enable the online Studio editor or its license service. Avoid restoring an earlier operator directory or a whole-host snapshot containing it. The offline installer cannot distinguish a manually rolled-back ledger from the current ledger. A missing ledger blocks initialization and resume for an already provisioned identity. If recovery is impossible, keep the old entitlement suspended and arrange a new verified binding for a separate installation. The preview provides no local reset or license transfer command.

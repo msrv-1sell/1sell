@@ -4,9 +4,9 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use 1sell [v0.1.45-rc.6](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.6) only with synthetic data on an isolated Linux host. External integrations, provider sign-in, email, external payments and AI services are disabled. Read the [known limitations and upgrade notes](docs/preview-0.1.45-rc.6.md) before installing or upgrading.
+**Testing with synthetic data.** This tree contains the [0.1.46-rc.1 candidate](docs/preview-0.1.46-rc.1.md). Download links and Git commands below still refer to the [previous release 0.1.45-rc.6](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.45-rc.6). Use an isolated Linux host with external integrations and real payments disabled.
 
-**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. An update from rc.5 or rc.4 keeps the selected mode. From rc.3 or rc.2 it keeps legacy checkout without reservations. Reconcile stock and outstanding orders before opting in. Read the [transition instructions and rollback limits](docs/operations.md#enable-reservations-in-an-existing-shop).
+**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading to schema 0092 is one way and requires 0.1.45-rc.6 with reserved checkout. Read the [update and recovery procedure](docs/operations.md#update) first.
 
 ## Install locally
 
@@ -15,6 +15,8 @@ On Linux, install Bash, Python 3.11 or newer, OpenSSL, Git, [Docker Engine](http
 Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) before installing on a public interface.
 
 ### From the installer archive
+
+Already have the 0.1.46-rc.1 installer? Check `versions.json` in the verified archive and skip to [Run the installer](#run-the-installer). The commands here download the previous release.
 
 Download [1sell-installer-0.1.45-rc.6.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.6/1sell-installer-0.1.45-rc.6.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.45-rc.6/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
 

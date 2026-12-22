@@ -1,17 +1,6 @@
 name: Test an upgrade from a previous 1sell build
 on:
   workflow_dispatch:
-    inputs:
-      previous_commit:
-        description: Previous release commit (rc.5, rc.4, rc.3 or rc.2)
-        required: true
-        type: choice
-        options:
-          - a50f3b88ef0fddcad0621966ba5d4a070d1c90fd
-          - 48220296c68dc11a8d9946c36082a375dc362edf
-          - cb641a7671291d94606fac7becb8856d5ea9884f
-          - a09db111f8b7ab7a970fd389fbcdb680470e0131
-        default: a50f3b88ef0fddcad0621966ba5d4a070d1c90fd
 
 permissions:
   contents: read
@@ -35,7 +24,7 @@ jobs:
           python-version: '3.12'
       - name: Extract a verified ancestor and the proposed upgrade
         env:
-          PREVIOUS: ${{ inputs.previous_commit }}
+          PREVIOUS: "333a33611651b40806d820c4fa1c1fab630b0796"  # v0.1.45-rc.6
         shell: bash
         run: |
           set -euo pipefail
@@ -45,7 +34,7 @@ jobs:
           git merge-base --is-ancestor "$PREVIOUS" HEAD
           git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
           git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
-      - name: Preserve legacy orders, test checkout opt-in and prevent unsafe rollback
+      - name: Verify the one-way upgrade and recover the original snapshot separately
         shell: bash
         env:
           RUNNER_KIND: ${{ runner.environment }}

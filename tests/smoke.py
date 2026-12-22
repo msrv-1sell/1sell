@@ -331,6 +331,21 @@ def extension_check(page, origin, width):
             page.get_by_role("button", name=label, exact=True).press("Enter")
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
+            review = dialog.locator(".storefront-review-summary")
+            review.wait_for()
+            expected = (["What stays in your shop", "What goes out of view or may be lost", "What to save first"]
+                        if locale == "en" else ["Что останется в магазине",
+                        "Что перестанет отображаться или может быть потеряно", "Что сохранить заранее"])
+            require(review.locator("dt").all_inner_texts() == expected
+                    and all(review.locator("dd").nth(i).inner_text().strip() for i in range(3)),
+                    "template data review")
+            if label == paid:
+                details = review.locator("dd").nth(1).inner_text()
+                terms = (("365 days", "14 more days", "standard storefront takes over",
+                          "design and draft are kept", "perpetual version stays live")
+                         if locale == "en" else ("365 дней", "14 дней", "включится базовая витрина",
+                         "дизайн и черновик сохранятся", "Бессрочная версия работает"))
+                require(all(term in details for term in terms), "Studio Pro display period and fallback")
             require(dialog.locator("button.appearance-primary").count() == int(selectable),
                     "extension check template access")
             page.keyboard.press("Escape")

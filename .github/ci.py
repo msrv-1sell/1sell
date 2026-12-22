@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import ssl
 import subprocess
 import sys
@@ -122,6 +123,8 @@ def checkout_mode(enabled, *, previous=False):
     model = json.loads(run("COMPOSE_MODEL", INSTALL, "compose", "config", "--format", "json"))
     for service, spec in model["services"].items():
         env = spec.get("environment", {})
+        check(not any(name.startswith(("STUDIO_", "SAAS_EXTENSION_")) for name in env),
+              "NO_STUDIO_OR_HOSTED_SERVICE")
         if service in ("core", "storefront"):
             check(env.get("ON_PREM_CHECKOUT_ENABLED") == str(int(enabled))
                   and env.get("ON_PREM_CHECKOUT_SECRET", "") == secret, "SERVER_CHECKOUT_SETTINGS")
@@ -131,20 +134,20 @@ def checkout_mode(enabled, *, previous=False):
     return secret
 
 
-def expect_checkout_refusal(code, *command):
+def expect_refusal(code, reason, *command):
     state = Path(".local/state.json").read_bytes()
     before = volumes()
-    result = subprocess.run([INSTALL, *command, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
-    check(result.returncode == 1 and b"Cannot replace checkout history." in result.stderr
+    result = subprocess.run([INSTALL, *command], stdin=subprocess.DEVNULL, capture_output=True)
+    check(result.returncode == 1 and reason in result.stderr
           and b"Quiescing writers." not in result.stderr, code)
     check(Path(".local/state.json").read_bytes() == state and volumes() == before, code + "_UNCHANGED")
 
 
-def seller_checkout(action):
+def seller_checkout(action, *, buyer=None):
     state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "1sell-smoke.json").read_bytes())
-    payload = json.dumps([json.loads(Path(".local/owner.json").read_bytes()), state, action])
+    payload = json.dumps([json.loads(Path(".local/owner.json").read_bytes()), state, action, buyer])
     command = [INSTALL, "compose", "exec", "-T", "core", "python", "-IB", "-c",
-               Path("tests/manual_checkout.py").read_text()]
+               (Path(__file__).resolve().parents[1] / "tests/manual_checkout.py").read_text()]
     result = subprocess.run(command, input=payload.encode(), capture_output=True, timeout=90)
     check(result.returncode == 0, "CHECKOUT_" + action.upper())
 
@@ -181,6 +184,7 @@ def install():
     run("SOURCES", INSTALL, "verify-sources")
     run("INSTALL", INSTALL)
     key = checkout_mode(True)
+    schema_check(True)
     original = owner()
     flow = os.environ.get("CHECKOUT_FLOW")
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
@@ -240,7 +244,7 @@ def restore():
     key = checkout_mode(True)
     check(key not in (copy / "state.json").read_text() and not (copy / "checkout.key").exists(),
           "BACKUP_HAS_NO_CHECKOUT_KEY")
-    expect_checkout_refusal("SNAPSHOT_RESTORE_DENIED", "restore", copy)
+    expect_refusal("SNAPSHOT_RESTORE_DENIED", b"Cannot replace an active installation", "restore", copy, "--confirm")
     # Down with volumes is restricted to this run's unique project and three volumes.
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     state = json.loads(Path(".local/state.json").read_bytes())
@@ -251,6 +255,7 @@ def restore():
     check(not volumes(), "EMPTY_STORAGE")
     run("RESTORE", INSTALL, "restore", copy, "--confirm")
     check(checkout_mode(True) != key, "RECOVERY_REGENERATED_KEY")
+    schema_check(True)
     check(owner() == password, "RESTORED_PASSWORD")
     media("RESTORED_MEDIA")
     run("RESTORED_ORDER", *SMOKE, "--verify", "--browser")
@@ -265,6 +270,7 @@ def update():
     for name in ("update", "rollback"):
         run(name.upper(), INSTALL, name, *(["--confirm"] if name == "rollback" else []))
         check(owner() == password, name.upper() + "_PASSWORD")
+        schema_check(True)
         media(name.upper() + "_MEDIA")
         run(name.upper() + "_ORDER", *SMOKE, "--verify")
 
@@ -286,74 +292,6 @@ def running_build(manifest):
               "ACTIVE_" + service.upper())
         images[component] = image
     return images
-
-
-def protected_rollback(manifest, smoke, previous_images, previous_manifest):
-    """Run only on this workflow's disposable project, after a successful clean rollback."""
-    check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
-    run("REPEAT_UPGRADE", INSTALL, "update", "--enable-checkout", "--confirm")
-    checkout_mode(True)
-    baseline = running_build(manifest)
-    copy = Path(run("BACKUP_WITHOUT_EVIDENCE", INSTALL, "backup").decode().strip())
-    run("VERIFY_COPY", INSTALL, "verify-backup", copy)
-    state = Path(".local/state.json").read_bytes()
-    storage = volumes()
-    psql = (INSTALL, "compose", "exec", "-T", "postgres", "psql", "-XqAt", "-U", "postgres",
-            "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c")
-    run("FIXTURE_OTHER_SHOP", *psql, """
-        INSERT INTO tenants(id, name) VALUES ('fixture-other', 'Synthetic');
-        INSERT INTO hosting_legal_verifications
-            (id, tenant_id, plan, sequence, evidence_sha256, signer_sha256, claims)
-        VALUES (gen_random_uuid(), 'fixture-other', 'pro', 1, repeat('a',64), repeat('b',64), '{}');
-    """)
-    run("SETTLEMENT_FIXTURE", *psql, """
-        WITH invoice AS (
-            INSERT INTO hosting_invoices (id, tenant_id, external_number, plan, amount_kopecks, period_start, period_end)
-            VALUES (gen_random_uuid(), 'fixture-other', 'synthetic', 'pro', 100, now(), now() + interval '30 days')
-            RETURNING id, tenant_id
-        )
-        INSERT INTO hosting_invoice_settlements
-            (id, tenant_id, invoice_id, operation, bank_operation_id, amount_kopecks, booked_at, evidence_sha256, signer_sha256)
-        SELECT gen_random_uuid(), tenant_id, id, 'receipt', 'fixture-transaction', 100, now(),
-               repeat('c', 64), repeat('d', 64) FROM invoice;
-    """)
-
-    def journal():
-        rows = run("JOURNAL", *psql, """
-            SET LOCAL timezone = 'UTC';
-            SELECT to_jsonb(v) FROM hosting_legal_verifications v WHERE tenant_id='fixture-other'
-            UNION ALL
-            SELECT to_jsonb(s) FROM hosting_invoice_settlements s WHERE tenant_id='fixture-other'
-            ORDER BY 1;
-        """).splitlines()
-        check(len(rows) == 2, "BOTH_EVIDENCE_TABLES")
-        return rows
-
-    evidence = journal()
-    result = subprocess.run([INSTALL, "restore", copy, "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
-    check(result.returncode == 1 and b"Cannot replace hosting evidence." in result.stderr
-          and b"Quiescing writers." not in result.stderr, "RESTORE_DENIED")
-    check(Path(".local/state.json").read_bytes() == state and volumes() == storage
-          and running_build(manifest) == baseline, "RESTORE_UNCHANGED")
-    check(journal() == evidence, "EVIDENCE_RETAINED")
-    run("ROLLBACK_WITH_EVIDENCE", INSTALL, "rollback", "--confirm", "--allow-unfiltered-core")
-    check(running_build(previous_manifest) == previous_images, "PREVIOUS_IMAGES_WITH_EVIDENCE")
-    check(journal() == evidence, "ROLLBACK_EVIDENCE_RETAINED")
-    run("ORDER_AFTER_PROTECTED_ROLLBACK", sys.executable, "-IB", smoke, "--verify")
-    media("MEDIA_AFTER_PROTECTED_ROLLBACK")
-    run("REVOCATION_AFTER_PROTECTED_ROLLBACK", *TEMPLATE, "rollback")
-    run("REAPPLY_WITH_EVIDENCE", INSTALL, "update", "--enable-checkout", "--confirm")
-    running_build(manifest)
-    check(journal() == evidence, "UPDATE_EVIDENCE_RETAINED")
-    run("PROTECTED_ORDER", sys.executable, "-IB", smoke, "--verify")
-    media("PROTECTED_MEDIA")
-    run("PROTECTED_REVOCATION", *TEMPLATE, "rollback")
-    filtered_checkout()
-    seller_checkout("configure")
-    expect_checkout_refusal("SETTINGS_ROLLBACK_DENIED", "rollback")
-    seller_checkout("transfer")
-    expect_checkout_refusal("CONFIRMED_ROLLBACK_DENIED", "rollback")
-    check(journal() == evidence, "BOTH_JOURNALS_RETAINED")
 
 
 def check_older_installer(original, reason, *, with_manifest=False):
@@ -387,55 +325,34 @@ def manual_records():
     return output
 
 
-def upgrade_manual(original, before, after, baseline, password, *, unfiltered):
-    """Keep the original held order and a second paid order across both directions."""
-    checkout_mode(True, previous=unfiltered)
-    seller_checkout("configure")
-    seller_checkout("transfer")
-    sample = manual_records()
-    run("UPDATE_MANUAL", INSTALL, "update")
-    active = running_build(after)
-    check(active["1sell-admin"] != baseline["1sell-admin"], "CHANGED_ADMIN")
-    if unfiltered:
-        check(active["1sell-core"] != baseline["1sell-core"], "CHANGED_CORE")
-    checkout_mode(True)
-    if unfiltered:
-        check_older_installer(original, b"Unknown checkout format.")
-    else:
-        check_older_installer(original, b"Unrecognized manual checkout build.", with_manifest=True)
-    filtered_checkout()
-    check(manual_records() == sample, "MANUAL_UPGRADE_RETAINED")
-    # Change policy on the new version. Restoring a pre-upgrade dump would lose this edit.
-    seller_checkout("edit")
-    updated = manual_records()
-    check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
-    if unfiltered:
-        state = Path(".local/state.json").read_bytes()
-        storage = volumes()
-        rejected = subprocess.run([INSTALL, "rollback", "--confirm"], stdin=subprocess.DEVNULL, capture_output=True)
-        check(rejected.returncode == 1 and b"--allow-unfiltered-core" in rejected.stderr
-              and b"Quiescing writers." not in rejected.stderr, "UNFILTERED_ROLLBACK_BLOCKED")
-        check(Path(".local/state.json").read_bytes() == state and volumes() == storage
-              and running_build(after) == active, "UNFILTERED_ROLLBACK_UNCHANGED")
-    run("MANUAL_ROLLBACK", INSTALL, "rollback", "--confirm", *(["--allow-unfiltered-core"] if unfiltered else []))
-    check(running_build(before) == baseline, "PREVIOUS_MANUAL_IMAGES")
-    checkout_mode(True, previous=unfiltered)
-    if not unfiltered:
-        filtered_checkout()
-    seller_checkout("check")
-    check(manual_records() == updated and owner() == password, "MANUAL_ROLLBACK_RETAINED")
-    media("MANUAL_ROLLBACK_MEDIA")
-    run("REAPPLY_MANUAL", INSTALL, "update")
-    running_build(after)
-    checkout_mode(True)
-    seller_checkout("check")
-    filtered_checkout()
-    check(manual_records() == updated and owner() == password, "MANUAL_REAPPLY_RETAINED")
-    media("MANUAL_REAPPLY_MEDIA")
+def schema_check(upgraded):
+    state = json.loads(Path(".local/state.json").read_bytes())
+    version = "0092_studio_peer_denials" if upgraded else "0086_on_prem_manual_payments"
+    marker = Path(".local/releases") / state["BUILD_ID"] / "schema"
+    check(marker.read_text() == version and state.get("INSTALLER_SCHEMA") == (version if upgraded else None),
+          "SCHEMA_MARKER")
+    args = [INSTALL, "compose", "exec", "-T", "postgres", "psql", "-XqAt",
+            "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c"]
+    check(run("READ_SCHEMA", *args, "SELECT version_num FROM alembic_version").strip() == version.encode(),
+          "EXACT_SCHEMA")
+    if upgraded:
+        check(run("READ_OWNER_REVISION", *args, """
+            SELECT count(*) = 1 AND bool_and(revision > 0)
+                   AND NOT has_sequence_privilege('onesell_runtime', 'saas_connector_owner_revision_seq', 'USAGE')
+            FROM saas_connector_owner_revisions WHERE tenant_id='default'
+        """).strip() == b"t", "OWNER_REVISION")
+    # Compare locally. Do not send user data, verifiers or hashes to the log.
+    return run("READ_ACCOUNTS", *args, """
+        SET LOCAL timezone='UTC';
+        SELECT jsonb_build_array(
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM users t),
+            (SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM seller_memberships t)
+        )
+    """)
 
 
 def upgrade():
-    # Keep the original API test and state format throughout. Never recreate the order.
+    check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     current = Path.cwd()
     original = current.with_name("original")
     candidate = current.with_name("candidate")
@@ -443,47 +360,67 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] in {"0.1.45-rc.2", "0.1.45-rc.3", "0.1.45-rc.4", "0.1.45-rc.5"}
-          and new["release"] != old["release"], "ROLLBACK_BASE")
-    changed = [key for key, pin in old["components"].items() if pin != new["components"][key]]
-    check(old["release"] != new["release"] and changed, "DISTINCT_COMPONENT_RELEASES")
-    if old["release"] == "0.1.45-rc.5":
-        check(changed == ["1sell-admin"] and old["api"] == new["api"]
-              and old["components"].keys() == new["components"].keys(), "ADMIN_ONLY")
+    check(old["release"] == "0.1.45-rc.6" and new["release"] == "0.1.46-rc.1"
+          and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
+    identity = run("ORIGINAL_IDENTITY", INSTALL, "identity")
     password = owner()
     run("CREATE_BASELINE_ORDER", *SMOKE, "--create")
+    buyer = {"email": "buyer@example.com", "password": secrets.token_urlsafe(34)}
+    seller_checkout("seed_buyer", buyer=buyer)
     media("WRITE_BASELINE_MEDIA", write=True)
+    checkout_mode(True)
+    seller_checkout("configure")
+    seller_checkout("transfer")
+    sample = manual_records()
+    accounts = schema_check(False)
+    old_volumes = volumes()
+    pre = Path(run("BACKUP_RC6", INSTALL, "backup").decode().strip())
+    run("VERIFY_RC6", INSTALL, "verify-backup", pre)
+    check(pre.is_relative_to(current / ".local"), "BACKUP_LOCATION")
 
-    # Replace the installer in place without carrying obsolete scripts into the new release.
     current.rename(original)
     candidate.rename(current)
     (original / ".local").rename(current / ".local")
     os.chdir(current)
-    if old["release"] in {"0.1.45-rc.4", "0.1.45-rc.5"}:
-        upgrade_manual(original, before, after, baseline, password, unfiltered=old["release"] == "0.1.45-rc.4")
-        return
-    for action, manifest in (("update", after), ("rollback", before)):
-        run(action.upper(), INSTALL, action, *(["--confirm"] if action == "rollback" else []))
-        images = running_build(manifest)
-        if action == "update":
-            checkout_mode(False)
-            seller_checkout("legacy")
-            check_older_installer(original, b"Unexpected settings.")
-            check(all(images[k] != baseline[k] for k in changed), "NEW_COMPONENT_IMAGES")
-            storefront_import_as_operator()
-            run("CANDIDATE_STOREFRONT_ENTITLEMENT", *TEMPLATE, "exercise")
-            storefront_mounts(enabled=True)
-        else:
-            check(images == baseline, "ORIGINAL_IMAGES")
-            storefront_mounts(enabled=True)
-            run("ROLLED_BACK_STOREFRONT_ENTITLEMENT", *TEMPLATE, "rollback")
-        check(owner() == password, action.upper() + "_PASSWORD")
-        media(action.upper() + "_MEDIA")
-        run(action.upper() + "_ORIGINAL_ORDER", sys.executable, "-IB",
-            original / "tests/smoke.py", "--verify")
-    protected_rollback(after, original / "tests/smoke.py", baseline, before)
+    expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
+    run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
+    active = running_build(after)
+    check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
+    check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
+    check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")
+    check(schema_check(True) == accounts, "ACCOUNTS_RETAINED")
+    seller_checkout("verify_buyer", buyer=buyer)
+    check(manual_records() == sample and owner() == password, "CHECKOUT_RETAINED")
+    check_older_installer(original, b"Unexpected settings.")
+    checkout_mode(True)
+    filtered_checkout()
+    media("UPDATE_MEDIA")
+    seller_checkout("edit")
+    updated = manual_records()
+    check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
+    expect_refusal("NO_DOWNGRADE", b"Cannot roll back schema 0092", "rollback", "--confirm")
+    expect_refusal("NO_RC6_RESTORE", b"matching installer release", "restore", pre, "--confirm")
+    check(running_build(after) == active and manual_records() == updated, "NO_ROLLBACK_DATA_LOSS")
+    seller_checkout("check")
+
+    # Rehearse the only return path. Stop the new project first, keep all
+    # volumes, restore the pre-transition snapshot in a separate empty project.
+    run("STOP_CANDIDATE", INSTALL, "compose", "down")
+    check(old_volumes < volumes(), "BOTH_VOLUME_SETS_RETAINED")
+    os.chdir(original)
+    # check_older_installer left only a rejected synthetic settings file here.
+    (original / ".local/state.json").unlink()
+    os.environ["COMPOSE_PROJECT_NAME"] = PROJECT + "recovery"
+    run("RESTORE_RC6", INSTALL, "restore", pre, "--confirm")
+    check(run("RECOVERY_IDENTITY", INSTALL, "identity") != identity, "SEPARATE_RECOVERY_IDENTITY")
+    check(schema_check(False) == accounts, "RC6_ACCOUNTS_RECOVERED")
+    seller_checkout("verify_buyer", buyer=buyer)
+    check(manual_records() == sample and owner() == password, "RC6_CHECKOUT_RECOVERED")
+    media("RC6_MEDIA_RECOVERED")
+    # The single-order smoke test is deliberately stricter than this two-order fixture.
+    seller_checkout("recovered")
 
 
 if __name__ == "__main__":

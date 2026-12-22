@@ -43,6 +43,8 @@ TEMPLATE_LIMIT = 16 * 1024
 BEFORE_EVIDENCE = "0084_seller_legal_receipts"
 WITH_EVIDENCE = "0085_paid_legal_evidence"
 WITH_CHECKOUT = "0086_on_prem_manual_payments"
+CURRENT_SCHEMA = "0092_studio_peer_denials"
+SCHEMA = "INSTALLER_SCHEMA"
 # Previous installers reject unknown state fields. Never drop this marker while
 # an installation needs the newer checkout checks, even on a legacy upgrade.
 CHECKOUT = "CHECKOUT_FORMAT"
@@ -53,6 +55,7 @@ RESERVING = (UNFILTERED, MANUAL)
 RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9"
 # rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
 RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
+RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842"
 LEGACY = "legacy-v1"
 
 
@@ -142,7 +145,9 @@ def unpack(archive, prefix, context):
 
 def validate(cfg):
     require(CHECKOUT not in cfg or cfg[CHECKOUT] in (LEGACY, *RESERVING), "Unknown checkout format.")
-    require(set(cfg) - {CHECKOUT} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
+    require(SCHEMA not in cfg or (cfg[SCHEMA] == CURRENT_SCHEMA and cfg.get(CHECKOUT) == MANUAL),
+            "Unknown installer schema or incompatible checkout mode.")
+    require(set(cfg) - {CHECKOUT, SCHEMA} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
             "STORE_HOST", "SELLER_HOST", "BUILD_ID", "DATA_ID", "PROVIDER_KEY"}
             and cfg["TLS_MODE"] in ("local", "provided"), "Unexpected settings.")
 
@@ -222,7 +227,9 @@ def release(cfg):
 def check_manual_build(cfg):
     mode = cfg.get(CHECKOUT)
     if mode in RESERVING:
-        allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, digest(LOCK)}
+        allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, RC6_MANIFEST, digest(LOCK)}
+        if SCHEMA in cfg:
+            allowed = {digest(LOCK)}
         require(digest(private(release(cfg) / "versions.json")) in allowed,
                 "Unrecognized manual checkout build. Use the matching installer.")
 
@@ -596,8 +603,8 @@ def prepare(cfg, build=True):
         context = directory(target / name)
         unpack(archive, prefix, context)
         if name == "1sell-core":
-            require((context / "alembic" / "versions" / f"{WITH_CHECKOUT}.py").is_file(),
-                    "The selected Core does not support manual payment settings.")
+            require((context / "alembic" / "versions" / f"{CURRENT_SCHEMA}.py").is_file(),
+                    "The selected Core does not support this installer schema.")
             bootstrap = directory(context / "bootstrap")
             write(bootstrap / "owner.py", (ROOT / "bootstrap/owner.py").read_bytes())
         dockerfile = "Dockerfile.core" if name == "1sell-core" else "Dockerfile.next"
@@ -706,6 +713,11 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
             with (copy / (volume + ".tar")).open("rb") as src:
                 archive_command(cfg, volume, "x", src)
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "redis")
+    if copy and SCHEMA in cfg:
+        # A restore or upgrade must start from the same revision we inspected
+        # before stopping writers. Never migrate an unexpected dump.
+        source = validate(json.loads(private(copy / "state.json").read_bytes()))
+        require(schema(cfg) == source.get(SCHEMA, WITH_CHECKOUT), "Unexpected schema in restored copy.")
     if check_checkout:
         require(copy, "Missing checkout rollback copy.")
         require_empty_checkout(cfg)
@@ -729,7 +741,7 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
     info("Applying Core migrations.")
     compose(cfg, "run", "--rm", "--no-deps", "-T", "migrate")
     version = schema(cfg)
-    require(version and (CHECKOUT not in cfg or version == WITH_CHECKOUT),
+    require(version and (CHECKOUT not in cfg or version == cfg.get(SCHEMA, WITH_CHECKOUT)),
             "Migration did not set the expected schema revision.")
     if downgrade_build:
         require(version == target, "Previous build requires a different schema.")
@@ -787,8 +799,11 @@ def verify(copy):
                     and ".." not in Path(m.name).parts for m in members), "Unsafe volume archive.")
             if volume == "redis":
                 require(any(m.name.endswith(".manifest") for m in members), "Missing Redis AOF manifest.")
+    source = validate(json.loads((copy / "state.json").read_bytes()))
+    if (copy / "versions.json").read_bytes() == LOCK.read_bytes():
+        require(SCHEMA in source, "The backup is missing the current schema marker.")
     info("Backup file set and SHA-256 checksums verified.")
-    return validate(json.loads((copy / "state.json").read_bytes()))
+    return source
 
 
 def snapshot(cfg):
@@ -858,15 +873,31 @@ def copy_settings(copy, replacement=None):
         write(TLS / name, private((replacement or copy) / name).read_bytes())
 
 
-def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, allow_unfiltered=False):
+def check_update_source(old, confirmed):
+    root = release(old)
+    crossing = SCHEMA not in old
+    expected = WITH_CHECKOUT if crossing else CURRENT_SCHEMA
+    require(old.get(CHECKOUT) == MANUAL
+            and digest(private(root / "versions.json")) == (RC6_MANIFEST if crossing else digest(LOCK))
+            and private(root / "schema").read_text() == expected and schema(old) == expected,
+            "Unsupported update source. Use the exact 0.1.45-rc.6 manual-v2 build or this release.")
+    if crossing:
+        info("WARNING: Schema 0092 cannot roll back to 0086. Stop external traffic and retain a verified "
+             "pre-upgrade backup. Recover rc.6 only in isolation. Never run both copies for customers.")
+        info("Внимание! Откат с 0092 на 0086 невозможен. Закройте доступ покупателей. Сохраните проверенную "
+             "копию до перехода. Восстанавливайте rc.6 отдельно. Не обслуживайте заказы в двух копиях.")
+        require(confirmed, "After reviewing docs/operations.md, use update --confirm-schema-upgrade.")
+    else:
+        require(not confirmed, "Use update without --confirm-schema-upgrade on schema 0092.")
+
+
+def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, allow_unfiltered=False):
     """Prepare before downtime. Every replacement uses new, distinct volumes."""
     previous = HOME / "previous.json"
     exists = volumes(old) if old else 0
     require(exists == 3 or (not exists and (not old or copy)), "Incomplete volumes. Recover before replacing data.")
     checked = None
     check_checkout = False
-    require(not enable_checkout or (action == "update" and old and old.get(CHECKOUT) not in RESERVING),
-            "The explicit checkout transition requires an existing legacy installation.")
     if copy:
         warn_template_change("restore")
         cfg = verify(copy)
@@ -877,6 +908,8 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, a
         require((copy / "versions.json").read_bytes() == LOCK.read_bytes(),
                 "Restore from the matching installer release first.")
         require(not old or cfg["PROJECT"] == old["PROJECT"], "Different backup project.")
+        if SCHEMA in cfg or (old and SCHEMA in old):
+            require(not exists, "Cannot replace an active installation. Restore to a separate empty project.")
         if exists:
             require(old.get(CHECKOUT) == cfg.get(CHECKOUT),
                     "Restore the different checkout mode in a separate empty project.")
@@ -895,13 +928,13 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, a
     elif old:
         cfg = dict(old)
         if action == "update":
-            require(schema(old) == (WITH_CHECKOUT if CHECKOUT in old else WITH_EVIDENCE),
-                    "Unsupported update source. Upgrade older schemas to rc.3 first.")
-            cfg[CHECKOUT] = MANUAL if enable_checkout or old.get(CHECKOUT) in RESERVING else LEGACY
+            check_update_source(old, confirm_schema)
+            cfg[SCHEMA] = CURRENT_SCHEMA
         tls_context(old)
     else:
         cfg = initial()
         cfg[CHECKOUT] = MANUAL
+        cfg[SCHEMA] = CURRENT_SCHEMA
 
     if not old:
         empty_project(cfg)
@@ -925,10 +958,13 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, a
         current = schema(old)
         require(current and current == private(release(old) / "schema").read_text(),
                 "Active schema does not match the installed build.")
-        require((CHECKOUT in old) == (current == WITH_CHECKOUT)
-                and (CHECKOUT in cfg) == (target == WITH_CHECKOUT),
+        if SCHEMA in old or SCHEMA in prior or CURRENT_SCHEMA in (current, target):
+            require(old.get(SCHEMA) == prior.get(SCHEMA) == current == target == CURRENT_SCHEMA,
+                    "Cannot roll back schema 0092. Recover from the pre-upgrade backup in isolation.")
+        require((CHECKOUT in old) == (current in (WITH_CHECKOUT, CURRENT_SCHEMA))
+                and (CHECKOUT in cfg) == (target in (WITH_CHECKOUT, CURRENT_SCHEMA)),
                 "The installed checkout format does not match the schema.")
-        if current == target == WITH_CHECKOUT:
+        if current == target and current in (WITH_CHECKOUT, CURRENT_SCHEMA):
             require((old[CHECKOUT] in RESERVING) == (cfg[CHECKOUT] in RESERVING),
                     "Cannot change the checkout mode by rolling back applications.")
             # Validate the target's mode, manifest and key before stopping any service.
@@ -1043,6 +1079,7 @@ def check_config():
             HOME = Path(temp)
             cfg = initial()
             cfg[CHECKOUT] = MANUAL
+            cfg[SCHEMA] = CURRENT_SCHEMA
             configure_tls(cfg, HOME / "tls")
             prepare(cfg, build=False)
             model = json.loads(compose(cfg, "config", "--format", "json", capture=True))
@@ -1067,19 +1104,15 @@ def main():
     sub = parser.add_subparsers(dest="action")
     for mode in ("install", "verify-sources", "check-config", "backup", "rotate-password", "renew-tls"):
         sub.add_parser(mode)
-    update = sub.add_parser("update")
-    update.add_argument("--enable-checkout", action="store_true",
-                        help="Enable reservations and manual payment settings on a legacy shop.")
-    update.add_argument("--confirm", action="store_true")
+    update = sub.add_parser("update", allow_abbrev=False)
+    update.add_argument("--confirm-schema-upgrade", action="store_true",
+                        help="Confirm the one-way move from 0.1.45-rc.6 to schema 0092.")
     sub.add_parser("identity", help="Show the persistent local installation UUID")
     for mode in ("restore", "rollback"):
         command = sub.add_parser(mode)
         if mode == "restore":
             command.add_argument("path", type=Path)
             command.add_argument("--renew-tls", action="store_true")
-        else:
-            command.add_argument("--allow-unfiltered-core", action="store_true",
-                                 help="Acknowledge that the previous Core lacks the direct order filter.")
         command.add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("verify-backup").add_argument("path", type=Path)
     sub.add_parser("compose").add_argument("args", nargs=argparse.REMAINDER)
@@ -1098,8 +1131,6 @@ def main():
     document.add_argument("--card", type=Path, help="Install a matching updated declaration with this signed document")
     args = parser.parse_args()
     action = args.action or "install"
-    if action == "update" and args.enable_checkout != args.confirm:
-        parser.error("Use update alone or update --enable-checkout --confirm.")
     directory(HOME)
     with open(HOME / "install.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1117,6 +1148,8 @@ def main():
             verify(args.path)
             return
         cfg = active() if STATE.exists() else None
+        if action == "rollback":
+            require(cfg and SCHEMA in cfg, "Roll back an older schema with its matching installer.")
         if action == "compose" and cfg:
             return compose(cfg, *args.args, interactive=True)
         require(cfg or action in ("install", "restore"), "Run ./install.sh or restore a backup first.")
@@ -1145,8 +1178,7 @@ def main():
             with tempfile.TemporaryDirectory(dir=HOME) as temp:
                 renew_cert = (action == "install" and not cfg) or getattr(args, "renew_tls", False)
                 cfg = deploy(action, cfg, getattr(args, "path", None), Path(temp) if renew_cert else None,
-                             enable_checkout=action == "update" and args.enable_checkout,
-                             allow_unfiltered=action == "rollback" and args.allow_unfiltered_core)
+                             confirm_schema=action == "update" and args.confirm_schema_upgrade)
         info(f"Storefront https://{cfg['STORE_HOST']}:{cfg['STORE_PORT']}/")
         info(f"Dashboard https://{cfg['SELLER_HOST']}:{cfg['SELLER_PORT']}/")
         info("Protect the owner credentials in .local/owner.json.")

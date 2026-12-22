@@ -92,7 +92,7 @@ class CheckoutTests(unittest.TestCase):
                 self.assertNotIn(key, env)
         self.assertFalse((root / "checkout.key").exists())
 
-    def test_explicit_transition_requires_both_options(self):
+    def test_old_and_abbreviated_transition_flags_are_rejected(self):
         with patch.object(sys, "argv", ["install", "update"]), patch.object(app, "directory") as directory:
             for flag in ("--enable-checkout", "--confirm"):
                 sys.argv[2:] = [flag]
@@ -156,17 +156,62 @@ class TransitionTests(unittest.TestCase):
             (self.copy / name).touch()
         self.verify.return_value = dict(self.active)
 
-    def test_upgrade_preserves_legacy_and_requires_explicit_opt_in(self):
+    def test_schema_upgrade_requires_exact_rc6_and_explicit_confirmation(self):
+        manifest = app.release(self.active) / "versions.json"
+        app.write(manifest, b"synthetic release rc.6")
+        self.sql.return_value = app.WITH_CHECKOUT
+        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+            app.deploy("update", self.active, confirm_schema=True)
+        with patch.object(app, "RC6_MANIFEST", app.digest(manifest)), patch.object(app, "migrate"):
+            with self.assertRaisesRegex(app.Failure, "--confirm-schema-upgrade"):
+                app.deploy("update", self.active)
+            self.snapshot.assert_not_called()
+            self.prepare.assert_not_called()
+            cfg = app.deploy("update", self.active, confirm_schema=True)
+        self.assertEqual(cfg[app.CHECKOUT], app.MANUAL)
+        self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
+        self.assertNotEqual(cfg["DATA_ID"], self.active["DATA_ID"])
+
+    def test_no_downgrade_or_in_place_recovery_from_0092(self):
+        active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
+        app.write(app.release(active) / "schema", app.CURRENT_SCHEMA.encode())
+        self.sql.return_value = app.CURRENT_SCHEMA
+        app.write(self.home / "previous.json", {**self.previous, app.CHECKOUT: app.MANUAL})
+        app.write(app.release(self.previous) / "schema", app.WITH_CHECKOUT.encode())
+        with self.assertRaisesRegex(app.Failure, "Cannot roll back schema 0092"):
+            app.deploy("rollback", active)
+        self.verify.return_value = dict(active)
+        with self.assertRaisesRegex(app.Failure, "Cannot replace an active installation"):
+            app.deploy("restore", active, self.copy)
+        self.snapshot.assert_not_called()
+        self.prepare.assert_not_called()
+        self.compose.assert_not_called()
+
+    def test_current_update_checks_schema_and_marker_before_stopping(self):
+        active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
+        self.sql.return_value = app.CURRENT_SCHEMA
+        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+            app.deploy("update", active)
+        app.write(app.release(active) / "schema", app.CURRENT_SCHEMA.encode())
+        with self.assertRaisesRegex(app.Failure, "Use update without"):
+            app.deploy("update", active, confirm_schema=True)
+        with self.assertRaises(app.Failure):
+            app.validate({**active, app.SCHEMA: app.WITH_CHECKOUT})
+        self.snapshot.assert_not_called()
         with patch.object(app, "migrate"):
-            self.sql.return_value = app.WITH_EVIDENCE
-            legacy = app.deploy("update", self.previous)
-            self.assertEqual(legacy[app.CHECKOUT], app.LEGACY)
-            self.sql.return_value = app.WITH_CHECKOUT
-            manual = app.deploy("update", legacy, enable_checkout=True)
-            self.assertEqual(manual[app.CHECKOUT], app.MANUAL)
-            self.assertEqual(app.deploy("update", manual)[app.CHECKOUT], app.MANUAL)
-            with self.assertRaises(app.Failure):
-                app.deploy("update", manual, enable_checkout=True)
+            cfg = app.deploy("update", active)
+        self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
+        self.assertNotEqual(cfg["DATA_ID"], active["DATA_ID"])
+
+    def test_wrong_schema_in_dump_stops_before_alembic_and_restarts_original(self):
+        self.sql.side_effect = [app.WITH_CHECKOUT, app.WITH_EVIDENCE]
+        self.volumes.side_effect = [3, 0]
+        with patch.object(app, "RC6_MANIFEST", app.digest(app.LOCK)):
+            with self.assertRaisesRegex(app.Failure, "Unexpected schema in restored copy"):
+                app.deploy("update", self.active, confirm_schema=True)
+        self.start.assert_called_once_with(self.active)
+        self.assertFalse(any("migrate" in call.args for call in self.compose.call_args_list))
+        self.assertEqual(json.loads(app.STATE.read_bytes()), self.active)
 
     def previous_manual(self):
         earlier = {**self.previous, app.CHECKOUT: app.UNFILTERED}
@@ -179,12 +224,13 @@ class TransitionTests(unittest.TestCase):
         self.sql.return_value = app.WITH_CHECKOUT
         return earlier
 
-    def test_upgrade_keeps_reservations_and_enables_direct_write_filter(self):
+    def test_older_and_legacy_builds_must_use_their_own_transition(self):
         earlier = self.previous_manual()
-        with patch.object(app, "migrate"):
-            self.assertEqual(app.deploy("update", earlier)[app.CHECKOUT], app.MANUAL)
-            with self.assertRaises(app.Failure):
-                app.deploy("update", earlier, enable_checkout=True)
+        for source in (self.previous, earlier, {**self.active, app.CHECKOUT: app.LEGACY}):
+            with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+                app.deploy("update", source, confirm_schema=True)
+        self.prepare.assert_not_called()
+        self.snapshot.assert_not_called()
 
     def test_prior_manual_build_needs_verified_manifest_and_risk_acknowledgement(self):
         earlier = self.previous_manual()
