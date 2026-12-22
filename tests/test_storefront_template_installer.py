@@ -1,8 +1,10 @@
 """Contract checks for the installer's optional storefront mounts and recovery gate."""
 
+import base64
 import csv
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -69,6 +71,96 @@ class StorefrontTemplateTest(unittest.TestCase):
         with patch.object(sys, "argv", ["install.py", "identity"]), patch("builtins.print") as output:
             installer.main()
         return json.loads(output.call_args.args[0])
+
+    def test_notices_cover_each_change_in_both_languages(self):
+        for locale, details in (
+            ({"LC_ALL": "ru_RU.UTF-8", "LC_MESSAGES": "en", "LANG": "en"}, {
+                "init": "отпечаток", "import": "Отзыв окончателен", "replace": "других магазинов",
+                "suspend": "всей установки", "resume": "не продлевает права", "restore": "не восстановятся",
+            }),
+            ({"LC_ALL": "", "LC_MESSAGES": "en", "LANG": "ru"}, {
+                "init": "fingerprint", "import": "Revocation is permanent", "replace": "other stores",
+                "suspend": "entire installation", "resume": "without renewing", "restore": "will be lost",
+            }),
+        ):
+            with patch.dict(os.environ, locale):
+                for action, phrase in details.items():
+                    with self.subTest(action=action, locale=locale):
+                        message = installer.template_notice(action)
+                        self.assertIn(phrase, message)
+                        self.assertIn("./install.sh backup", message)
+                        self.assertRegex(message, r"Сторонние данные|Third-party data")
+                        self.assertRegex(message, r"стандартная|standard layout")
+                        if action != "restore":
+                            self.assertRegex(message, r"Товары, заказы|Products, orders")
+
+    def test_cli_warns_before_changes_and_keeps_identity_quiet(self):
+        root = installer.template_root()
+        installer.STATE.touch()
+        with patch.object(installer, "active", return_value=self.cfg), \
+                patch.object(installer, "docker", side_effect=self.fake_core), \
+                patch.dict(os.environ, {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "ru"}):
+            for command, extra, enabled_before in (
+                ("init", ["--publisher-id", "fixture", "--public-key", str(self.key)], False),
+                ("suspend", [], True), ("resume", ["--confirm-current-ledger"], False),
+                ("identity", [], True),
+            ):
+                def check_before(message):
+                    self.assertEqual(message, installer.template_notice(command))
+                    self.assertTrue(message.startswith("Внимание!"))
+                    self.assertEqual((root / "enabled").is_file(), enabled_before)
+                    if command == "init":
+                        self.assertFalse((self.home / "installation-identity.json").exists())
+
+                with patch.object(sys, "argv", ["install.py", "storefront-template", command, *extra]), \
+                        patch.object(installer, "info", side_effect=check_before) as notice, \
+                        redirect_stdout(io.StringIO()) as output:
+                    installer.main()
+                if command == "identity":
+                    notice.assert_not_called()
+                    self.assertTrue(json.loads(output.getvalue())["enabled"])
+                else:
+                    notice.assert_called_once()
+
+    def test_import_notice_precedes_stdin_and_never_consumes_the_document(self):
+        self.init()
+        card = self.home / "replacement.json"
+        card.write_bytes(b'{"id":"studio-pro"}')
+        for language, state, replacement, action in (
+            ("ru", "active", card, "replace"), ("en", "revoked", None, "import"),
+        ):
+            payload = base64.urlsafe_b64encode(json.dumps({"status": state}).encode()).rstrip(b"=")
+            document = b"fixture." + payload + b".synthetic\n"
+            args = SimpleNamespace(template_action="import", document="-", card=replacement)
+            with patch.dict(os.environ, {"LC_ALL": language}), redirect_stderr(io.StringIO()) as diagnostics, \
+                    redirect_stdout(io.StringIO()) as result, patch.object(sys, "stdin") as source, \
+                    patch.object(installer, "run_template_core", return_value="imported") as core:
+                def read(limit):
+                    self.assertEqual(diagnostics.getvalue(), installer.template_notice(action) + "\n")
+                    return document
+
+                source.buffer.read.side_effect = read
+                installer.manage_template(self.cfg, args)
+                source.buffer.read.assert_called_once()
+                source.readline.assert_not_called()
+                core.assert_called_once()
+                self.assertEqual(core.call_args.kwargs["document"], document)
+                self.assertEqual(json.loads(result.getvalue()), {"status": "imported"})
+                self.assertNotIn("synthetic", diagnostics.getvalue())
+
+    def test_unavailable_stderr_cannot_stop_a_revocation(self):
+        self.init()
+        document = self.home / "revocation"
+        document.write_bytes(b"synthetic document\n")
+        args = SimpleNamespace(template_action="import", document=document, card=None)
+        closed = io.StringIO()
+        closed.close()
+        for stream in (None, closed):
+            with redirect_stderr(stream), redirect_stdout(io.StringIO()) as result, \
+                    patch.object(installer, "docker", side_effect=self.fake_core) as core:
+                installer.manage_template(self.cfg, args)
+                core.assert_called_once()
+                self.assertEqual(json.loads(result.getvalue()), {"status": "imported"})
 
     def test_identity_is_created_once_without_a_shop_or_template(self):
         identity = self.cli_identity()
@@ -179,7 +271,9 @@ class StorefrontTemplateTest(unittest.TestCase):
         identity = self.cli_identity()
         ledger = root / "ledger/state.json"
         ledger.write_bytes(b"current operator state after revocation")
-        self.restore_store(self.cfg)
+        with redirect_stderr(io.StringIO()) as diagnostics:
+            self.restore_store(self.cfg)
+        self.assertIn(installer.template_notice("restore"), diagnostics.getvalue())
         self.assertFalse((root / "enabled").exists())
         self.assertEqual(ledger.read_bytes(), b"current operator state after revocation")
         self.assertEqual(self.cli_identity(), identity)

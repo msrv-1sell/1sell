@@ -453,11 +453,60 @@ def set_template_enabled(root, enabled):
     sync_directory(root)
 
 
+def template_notice(action):
+    """Keep operator guidance separate from the signed input and machine-readable result."""
+    language = os.getenv("LC_ALL") or os.getenv("LC_MESSAGES") or os.getenv("LANG") or ""
+    if re.match(r"^ru(?:$|[_.@-])", language, re.IGNORECASE):
+        effect = {
+            "init": "Установка будет доверять ключу этого издателя. Сверьте его отпечаток.",
+            "import": "Отзыв окончателен для указанного права. Не откладывайте его применение.",
+            "replace": "Замена общей карточки может отключить прежнюю версию и у других магазинов этой установки.",
+            "suspend": "Показ платного шаблона приостанавливается для всей установки.",
+            "resume": "Включается проверка по текущему журналу. Она не продлевает права.",
+            "restore": "Восстановление заменит данные магазина данными копии и приостановит настроенные платные шаблоны.",
+        }[action]
+        kept = ("Изменения после создания копии не восстановятся. Права из неё не переносятся."
+                if action == "restore" else "Товары, заказы, настройки и история публикаций сохраняются.")
+        return (
+            f"Внимание! {effect}\n{kept}\n"
+            "При смене версии, приостановке, отзыве или истечении права вместо платной компоновки "
+            "может появиться стандартная.\n"
+            "Сторонние данные могут не перенестись. Перед плановым изменением выполните ./install.sh backup "
+            "и отдельно сохраните эти данные, файл идентификатора установки и текущий журнал прав. "
+            "См. docs/storefront-templates.ru.md."
+        )
+    effect = {
+        "init": "This installation will trust the publisher's key. Verify its fingerprint.",
+        "import": "Revocation is permanent for the affected entitlement. Apply it without delay.",
+        "replace": "Replacing the shared card can disable the previous version for other stores on this installation.",
+        "suspend": "This suspends the paid layout for the entire installation.",
+        "resume": "This enables checks against the current ledger without renewing any rights.",
+        "restore": "Restore replaces store data with the backup and suspends locally configured paid templates.",
+    }[action]
+    kept = ("Changes since the backup will be lost. Entitlements do not transfer."
+            if action == "restore" else "Products, orders, settings and publication history are kept.")
+    return (
+        f"Warning! {effect}\n{kept}\n"
+        "A version change, suspension, revocation or expiry can replace the paid layout with the standard layout.\n"
+        "Third-party data may not transfer. Before planned changes, run ./install.sh backup and separately "
+        "save that data, the installation identity file and the current entitlement ledger. "
+        "See docs/storefront-templates.md."
+    )
+
+
+def warn_template_change(action):
+    # A closed diagnostics pipe must not prevent a signed revocation from taking effect.
+    if sys.stderr is not None:
+        with contextlib.suppress(OSError, ValueError):
+            info(template_notice(action))
+
+
 def manage_template(cfg, args):
     root = template_root()
     command = args.template_action
     if command != "identity":
         require(supports_templates(cfg), "This Core build does not support storefront entitlements.")
+        warn_template_change("replace" if command == "import" and args.card else command)
     if command == "init":
         identity = installation_identity(create=True)
         require(not identity["storefront_initialized"], "This installation already used storefront entitlements. Keep its current ledger.")
@@ -819,6 +868,7 @@ def deploy(action, old, copy=None, replacement=None, *, enable_checkout=False, a
     require(not enable_checkout or (action == "update" and old and old.get(CHECKOUT) not in RESERVING),
             "The explicit checkout transition requires an existing legacy installation.")
     if copy:
+        warn_template_change("restore")
         cfg = verify(copy)
         if replacement:
             configure_tls(cfg, replacement)
@@ -1033,7 +1083,8 @@ def main():
         command.add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("verify-backup").add_argument("path", type=Path)
     sub.add_parser("compose").add_argument("args", nargs=argparse.REMAINDER)
-    templates = sub.add_parser("storefront-template", help="Manage offline storefront entitlements")
+    templates = sub.add_parser("storefront-template", help="Manage offline storefront entitlements",
+                               epilog=template_notice("replace"))
     commands = templates.add_subparsers(dest="template_action", required=True)
     init = commands.add_parser("init")
     init.add_argument("--publisher-id", required=True)
