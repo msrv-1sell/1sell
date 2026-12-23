@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import secrets
+import stat
 import tempfile
 import uuid
 
@@ -54,15 +55,38 @@ def register(stage, identity):
     install_file(stage / "client.csr", csr.public_bytes(serialization.Encoding.PEM), 0o644)
 
 
-def provision(stage, reply):
+def local_key(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (info.st_uid, info.st_gid) != (CORE_UID, CORE_UID)
+                or stat.S_IMODE(info.st_mode) not in {0o400, 0o600} or not 0 < info.st_size <= 128 * 1024):
+            raise ValueError("Invalid local Studio credential.")
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise ValueError("Local Studio credential changed.")
+    return data
+
+
+def provision(stage, reply, destination=None):
     keys = stage / "credentials"
-    private = serialization.load_pem_private_key((keys / "client.key").read_bytes(), password=None)
+    key = local_key(keys / "client.key")
+    private = serialization.load_pem_private_key(key, password=None)
     cert = x509.load_pem_x509_certificate((reply / "client.pem").read_bytes())
     csr = x509.load_pem_x509_csr((stage / "client.csr").read_bytes())
-    if not same_key(private, cert) or not same_key(private, csr):
+    if not csr.is_signature_valid or not same_key(private, cert) or not same_key(private, csr):
         raise ValueError("The issued certificate does not match the installation CSR.")
     # The installer only mounts the four bounded, validated files in reply.
     data = {name: (reply / name).read_bytes() for name in REPLY_FILES}
+    if destination is not None:
+        if any(destination.iterdir()):
+            raise ValueError("Use a new empty Studio credential directory.")
+        data.update({"client.key": key, "owner-ref.key": local_key(keys / "owner-ref.key")})
+        witness = keys / "local-witness.key"
+        if os.path.lexists(witness):
+            data[witness.name] = local_key(witness)
+        for name, value in data.items():
+            install_file(destination / name, value, uid=CORE_UID)
+        return
     for name in REPLY_FILES:
         current = keys / name
         if current.exists() and current.read_bytes() != data[name]:
@@ -78,12 +102,12 @@ def main():
     options = argparse.ArgumentParser()
     commands = options.add_subparsers(dest="action", required=True)
     commands.add_parser("register").add_argument("installation_id")
-    commands.add_parser("provision")
+    commands.add_parser("provision").add_argument("--stage", action="store_true")
     args = options.parse_args()
     if args.action == "register":
         register(Path("/work"), args.installation_id)
     else:
-        provision(Path("/work"), Path("/reply"))
+        provision(Path("/work"), Path("/reply"), Path("/stage") if args.stage else None)
 
 
 if __name__ == "__main__":

@@ -217,6 +217,26 @@ def install():
     run("ORDER_AFTER_ROTATION", *SMOKE, "--verify")
 
 
+def studio_registration_reply(folder, csr, name):
+    reply = folder / name
+    reply.mkdir(mode=0o700)
+    key = folder / (name + ".key")
+    ca = reply / "ca.pem"
+    run("STUDIO_TEST_CA", "openssl", "req", "-new", "-newkey", "rsa:2048", "-x509", "-nodes", "-days", "1",
+        "-subj", f"/CN=Studio Test {name}", "-keyout", key, "-out", ca)
+    run("STUDIO_SIGN_TEST_CSR", "openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", key, "-set_serial", "1",
+        "-days", "1", "-out", reply / "client.pem")
+    public_key = run("STUDIO_TEST_PUBLIC_KEY", "openssl", "x509", "-in", ca, "-pubkey", "-noout")
+    (reply / "publisher.pem").write_bytes(public_key)
+    (reply / "pins.json").write_text("{}\n")
+    return reply
+
+
+def studio_credential_inventory(folder):
+    return {path.name: (info.st_ino, info.st_uid, info.st_gid, info.st_mode, info.st_size, info.st_mtime_ns)
+            for path in folder.iterdir() for info in (path.stat(),)}
+
+
 def studio_registration():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
     from studio_profile import CHECK
@@ -250,19 +270,30 @@ def studio_registration():
               "STUDIO_LOCAL_KEY_PERMISSIONS")
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        reply = folder / "reply"
-        reply.mkdir(mode=0o700)
-        key = folder / "fixture-ca.key"
-        ca = reply / "ca.pem"
-        run("STUDIO_TEST_CA", "openssl", "req", "-new", "-newkey", "rsa:2048", "-x509", "-nodes", "-days", "1",
-            "-subj", "/CN=Studio Test CA", "-keyout", key, "-out", ca)
-        run("STUDIO_SIGN_TEST_CSR", "openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", key, "-set_serial", "1",
-            "-days", "1", "-out", reply / "client.pem")
-        (reply / "publisher.pem").write_bytes(run("STUDIO_TEST_PUBLIC_KEY", "openssl", "x509", "-in", ca, "-pubkey", "-noout"))
-        (reply / "pins.json").write_text("{}\n")
+        reply = studio_registration_reply(folder, csr, "initial")
         registered = json.loads(run("STUDIO_PROVISION", INSTALL, "studio", "provision", "--reply", reply))
-        check(Path(registered["credentials"]) == csr.parent / "credentials", "STUDIO_PROVISIONED_LOCAL_FILES")
+        original = Path(registered["credentials"])
+        check(original == csr.parent / "credentials", "STUDIO_PROVISIONED_LOCAL_FILES")
         run("STUDIO_PROVISION_REPEATED", INSTALL, "studio", "provision", "--reply", reply)
+        original_files = studio_credential_inventory(original)
+
+        updated = studio_registration_reply(folder, csr, "rotated")
+        result = subprocess.run([INSTALL, "studio", "provision", "--reply", updated], capture_output=True, timeout=90)
+        check(result.returncode != 0, "STUDIO_ROTATION_NO_IN_PLACE_REPLACEMENT")
+        rotated = json.loads(run("STUDIO_PROVISION_ROTATION", INSTALL, "studio", "provision", "--reply", updated, "--stage"))
+        staged = Path(rotated["credentials"])
+        check(rotated["status"] == "staged" and staged != original and staged.parent.name == "rotations" and
+              staged.is_relative_to(Path.cwd() / ".local") and staged.stat().st_mode & 0o777 == 0o700,
+              "STUDIO_ROTATION_SEPARATE_DIRECTORY")
+        check({file.name for file in staged.iterdir()} == set(original_files), "STUDIO_ROTATION_FILE_SET")
+        for file in staged.iterdir():
+            info = file.stat()
+            check((info.st_uid, info.st_gid, info.st_nlink, info.st_mode & 0o777) == (10001, 10001, 1, 0o400),
+                  "STUDIO_ROTATION_FILE_PERMISSIONS")
+        (updated / "client.pem").write_bytes((updated / "ca.pem").read_bytes())
+        result = subprocess.run([INSTALL, "studio", "provision", "--reply", updated, "--stage"], capture_output=True, timeout=90)
+        check(result.returncode != 0 and list(staged.parent.iterdir()) == [staged], "STUDIO_ROTATION_WRONG_CSR_REFUSED")
+        check(studio_credential_inventory(original) == original_files, "STUDIO_ROTATION_ORIGINAL_UNCHANGED")
     status = json.loads(run("STUDIO_DISABLED", INSTALL, "studio", "status"))
     check(status == {"enabled": False, "supported": True}, "STUDIO_REGISTRATION_IS_NOT_ACTIVATION")
 

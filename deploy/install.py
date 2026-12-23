@@ -519,10 +519,24 @@ def studio_registration(cfg, root, args):
         stage = directory(Path(work) / "reply")
         for name in sorted(names):
             write(stage / name, studio_package.read(args.reply / name, 128 * 1024))
-        docker(*command, "--mount", template_bind(folder, "/work"),
-               "--mount", template_bind(stage, "/reply", True), image, "-IB", "/studio_register.py", "provision")
-    tuple(studio_profile.credential_paths(folder / "credentials"))
-    print(json.dumps({"credentials": str(folder / "credentials"), "status": "provisioned"}))
+        operation = [*command, "--mount", template_bind(folder, "/work", args.stage),
+                     "--mount", template_bind(stage, "/reply", True)]
+        if args.stage:
+            staged = directory(Path(work) / "credentials")
+            docker(*operation, "--mount", template_bind(staged, "/stage"), image,
+                   "-IB", "/studio_register.py", "provision", "--stage")
+            tuple(studio_profile.credential_paths(staged))
+            rotations = directory(root / "rotations")
+            credentials = rotations / secrets.token_hex(16)
+            sync_directory(staged)
+            staged.rename(credentials)
+            sync_directory(rotations)
+            sync_directory(root)
+        else:
+            docker(*operation, image, "-IB", "/studio_register.py", "provision")
+            credentials = folder / "credentials"
+            tuple(studio_profile.credential_paths(credentials))
+    print(json.dumps({"credentials": str(credentials), "status": "staged" if args.stage else "provisioned"}))
 
 
 def manage_studio(cfg, args):
@@ -1407,7 +1421,9 @@ def main():
     actions.add_parser("status")
     actions.add_parser("suspend")
     actions.add_parser("register")
-    actions.add_parser("provision", allow_abbrev=False).add_argument("--reply", type=Path, required=True)
+    command = actions.add_parser("provision", allow_abbrev=False)
+    command.add_argument("--reply", type=Path, required=True)
+    command.add_argument("--stage", action="store_true", help="Prepare a separate credential directory without switching the active profile.")
     args = parser.parse_args()
     action = args.action or "install"
     directory(HOME)

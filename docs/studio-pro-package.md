@@ -136,6 +136,40 @@ host. The registered-shop list controls licence checks. Additional public hosts
 need a separately configured storefront route. A fifth ID is rejected even if
 one purchase covers all your own shops.
 
+## Rotate the client certificate or CA
+
+Ask the verified operator to rotate the registration for the same installation
+UUID, CSR, purchased release and shops. Confirm the new certificate, HTTPS CA
+and publisher-key fingerprints through the operator's independently verified
+channel. Use a separate `NEXT_REPLY` directory with the four files listed above.
+The operator may renew the client certificate or change its issuer while
+keeping the local RSA key. Update `ca.pem` when trust in the HTTPS verifier
+changes. An approved update to `publisher.pem` can keep the same publisher ID.
+A different publisher ID requires a separately approved release pin and a fresh
+binding. This installer does not transfer a purchase to a different publisher
+or owner.
+
+```sh
+NEXT_CREDENTIALS=$(
+  ./install.sh studio provision --reply "$NEXT_REPLY" --stage |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["credentials"])'
+)
+./install.sh studio suspend
+./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
+  --runtime "$RUNTIME" --config "$CONFIG" --credentials "$NEXT_CREDENTIALS" --confirm
+./install.sh studio status
+```
+
+Staging checks that the new certificate matches the saved CSR and local key,
+then writes a separate private directory. The working credentials, locally
+generated owner-reference key and exact purchased archive are preserved. Use
+the updated operator-approved config if the verifier origin has changed.
+Coordinate the cutover with the operator so the verifier rejects the previous
+credentials and requires a fresh decision for each shop. After activation,
+confirm that the design is available only for the expected shops. If verification
+fails, leave the standard storefront active and confirm the current trust with
+the operator.
+
 ## AI edits, suspension and recovery
 
 Give your agent the approved design draft and its revision first. Validate,
