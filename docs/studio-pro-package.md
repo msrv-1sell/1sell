@@ -48,7 +48,8 @@ its lockfile and pilot photos.
 
 ## Build with the trusted storefront lock
 
-Install Node 24, npm, Git and bubblewrap. The build requires permission to create
+Use Node 24 (24.15 or newer in the 24.x series), npm 12.2.3, Git and bubblewrap.
+The build requires permission to create
 an isolated user and network namespace. The sandbox mounts a verified copy of
 public dependencies read-only, with no network, operator home, Docker socket or
 licence secrets. Resolve npm dependencies before opening the private package
@@ -68,12 +69,15 @@ PREFIX="1sell-storefront-$STOREFRONT_SHA"
 printf '%s  %s\n' "$STOREFRONT_SHA256" "$SOURCE" | sha256sum --check --
 tar -xOf "$SOURCE" "$PREFIX/package.json" > "$DEPS/package.json"
 tar -xOf "$SOURCE" "$PREFIX/package-lock.json" > "$DEPS/package-lock.json"
-(cd "$DEPS" && npm ci --include=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund)
+(cd "$DEPS" && npm ci --include=dev --include=peer --include=optional \
+  --legacy-peer-deps=false --ignore-scripts --no-audit --no-fund)
 ./install.sh studio build --archive-sha256 "$ARCHIVE_SHA256" \
   --dependencies "$DEPS/node_modules"
 ```
 
-The installer checks the public dependency lock and extracts the verified
+The lock includes esbuild as a peer dependency and its Linux binary as an
+optional dependency. Keep both enabled. The installer checks the public
+dependency lock and extracts the verified
 public storefront archive. It verifies and applies the integration patch to
 six expected files in a temporary copy. It compares compiled Studio files to
 the published package for an unedited build. The built storefront runtime and

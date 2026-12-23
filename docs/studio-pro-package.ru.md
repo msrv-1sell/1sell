@@ -47,8 +47,9 @@ README также описывает работу разработчика из 
 
 ## Сборка по lock-файлу витрины
 
-Нужны Node 24, npm, Git и bubblewrap с доступными пользовательскими и сетевыми
-пространствами имён. Зависимости устанавливаются до изолированной сборки.
+Нужны Node 24 (от 24.15 в серии 24.x), npm 12.2.3, Git и bubblewrap с
+доступными пользовательскими и сетевыми пространствами имён.
+Зависимости устанавливаются до изолированной сборки.
 Внутри неё публичные зависимости доступны только на чтение. Сеть, домашний
 каталог, Docker-сокет и лицензионные секреты отсутствуют.
 
@@ -65,12 +66,15 @@ PREFIX="1sell-storefront-$STOREFRONT_SHA"
 printf '%s  %s\n' "$STOREFRONT_SHA256" "$SOURCE" | sha256sum --check --
 tar -xOf "$SOURCE" "$PREFIX/package.json" > "$DEPS/package.json"
 tar -xOf "$SOURCE" "$PREFIX/package-lock.json" > "$DEPS/package-lock.json"
-(cd "$DEPS" && npm ci --include=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund)
+(cd "$DEPS" && npm ci --include=dev --include=peer --include=optional \
+  --legacy-peer-deps=false --ignore-scripts --no-audit --no-fund)
 ./install.sh studio build --archive-sha256 "$ARCHIVE_SHA256" \
   --dependencies "$DEPS/node_modules"
 ```
 
-Установщик проверяет публичный lock-файл и распаковывает проверенный архив
+Lock-файл включает esbuild как peer-зависимость, а его Linux-бинарник как
+необязательную зависимость. Устанавливайте обе. Установщик проверяет
+публичный lock-файл и распаковывает проверенный архив
 витрины. Во временной копии применяет overlay к шести ожидаемым путям.
 При сборке без правок сравнивает скомпилированный Studio с принятым пакетом.
 Сборка и уведомления MIT остаются в `.local/studio-pro`. Штатные образы Docker
