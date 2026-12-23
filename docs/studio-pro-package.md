@@ -1,0 +1,155 @@
+English · [Русский](studio-pro-package.ru.md) · [Install 1sell](install.md)
+
+# Install a purchased Studio Pro package on your server
+
+Use the installer version that includes `./install.sh studio --help`. The
+released rc.3 installer has the [offline declarative template](storefront-templates.md)
+only. Update your existing installation in place with a verified compatible
+installer. Keep `.local` and review the [backup and recovery instructions](operations.md).
+The ordinary storefront works without Studio. A connector licence does not
+activate Studio Pro.
+
+## Check the downloaded `.tgz`
+
+In GitSell.ru, open **Мои подписки**, select your Studio Pro invoice, and
+obtain the retained release attachment and the terms recorded with that invoice.
+Use the attachment file name and the exact SHA-256 from the approved release
+record. The hosting platform's automatic source snapshot is a different file.
+Request the private registration kit from the supplier's verified support
+channel for that invoice. It contains the `1sell-studio-release-v1` `pin.json`
+for the approved GitSell release and a separate `release.json` recording the
+supplier's verification of the private GitHub release and asset. Obtain both
+file SHA-256 values through the supplier's independently verified channel.
+The two records have the same publisher, repository and release fields, with
+`verified_at` and `available_at` present only in `pin.json`.
+Request those limited records if they are missing. An invoice, a purchase token,
+or a downloaded HTML page cannot replace them. Keep these records private.
+
+Set `ARCHIVE`, `ARCHIVE_SHA256`, `PIN`, `PIN_SHA256`, `RELEASE` and
+`RELEASE_SHA256` to the approved inputs. Use absolute paths and keep the downloaded file's original
+name. Run the following in the 1sell installation directory on Linux x86-64.
+
+```sh
+printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --
+./install.sh studio import --archive "$ARCHIVE" --pin "$PIN" \
+  --pin-sha256 "$PIN_SHA256" --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
+```
+
+The importer verifies the release evidence and the whole archive before
+unpacking. It preserves the exact original and creates an editable copy under
+`.local/studio-pro/packages/<archive_sha256>/edit`. Re-importing the same
+release preserves edits. You need neither a checkout of the private repository
+nor GitHub access. Inside the package see `docs/licensing.md` and the five MIT
+notices. The package README also covers developer checkout tasks. For this
+installation skip `npm test`, `npm publish`, the demo commands and `npm install`
+inside the `.tgz`. The closed archive ships without the developer test suite,
+its lockfile and pilot photos.
+
+## Build with the trusted storefront lock
+
+Install Node 24, npm, Git and bubblewrap. The build requires permission to create
+an isolated user and network namespace. The sandbox mounts a verified copy of
+public dependencies read-only, with no network, operator home, Docker socket or
+licence secrets. Resolve npm dependencies before opening the private package
+in a build workspace.
+
+`./install.sh verify-sources` fills the installer's cache with pinned public
+source archives. In the same installation directory, run this once for a clean
+public dependency directory. `STOREFRONT_SHA` and `STOREFRONT_SHA256` come from
+`components.1sell-storefront` in `versions.json`.
+
+```sh
+./install.sh verify-sources
+umask 077
+DEPS=$(mktemp -d)
+SOURCE="$PWD/.local/cache/1sell-storefront-$STOREFRONT_SHA.tar.gz"
+PREFIX="1sell-storefront-$STOREFRONT_SHA"
+printf '%s  %s\n' "$STOREFRONT_SHA256" "$SOURCE" | sha256sum --check --
+tar -xOf "$SOURCE" "$PREFIX/package.json" > "$DEPS/package.json"
+tar -xOf "$SOURCE" "$PREFIX/package-lock.json" > "$DEPS/package-lock.json"
+(cd "$DEPS" && npm ci --include=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund)
+./install.sh studio build --archive-sha256 "$ARCHIVE_SHA256" \
+  --dependencies "$DEPS/node_modules"
+```
+
+The installer checks the public dependency lock and extracts the verified
+public storefront archive. It verifies and applies the integration patch to
+six expected files in a temporary copy. It compares compiled Studio files to
+the published package for an unedited build. The built storefront runtime and
+MIT notices remain on disk under `.local/studio-pro`. The standard Docker
+images only contain public application code. The running storefront mounts
+the compiled private files read-only, with a writable temporary cache.
+Visitors necessarily receive the compiled client JS and CSS used by the shop.
+
+## Activate after registration
+
+Run `./install.sh studio register`. It creates or reuses the installation UUID,
+generates a 3072-bit RSA key and a separate owner-reference key locally,
+and prints a path to the CSR (`client.csr`). Provide only the UUID, the CSR
+and the list of shops to the verified operator. Keep `client.key` and
+`owner-ref.key` on your server. Repeating registration keeps the same keys.
+The operator returns the service ID, HTTPS mTLS origin, registered shop IDs,
+the signed client certificate and the trust files. Enrollment still requires confirming ownership in each
+shop's dashboard using the same account that owns that shop. Registration
+alone, a copied UUID, or access to a different shop grants no right.
+
+Use a private `0400` or `0600` config file owned by the account running the
+installer. Its entire JSON object has `installation_id`, `service_id`,
+`origin` and `stores`. The last field is an array of one to four distinct IDs.
+The origin is an HTTPS origin without a path, user info or query. Use only the
+origin approved by the operator. Restrict outbound access for the Studio
+profile to that service in your site firewall. The installer publishes no
+licence port. Core and its worker make the outbound mTLS calls. Beat schedules
+refresh every 30 seconds; the optional local witness stays on Core loopback.
+
+Place only the four files returned by the operator into the private directory
+`REPLY`: `publisher.pem`, `pins.json`, `ca.pem` and `client.pem`. Run
+`./install.sh studio provision --reply "$REPLY"` using its absolute path. It
+verifies that the certificate matches the local CSR and installs the four
+files next to the locally generated keys with single links, mode `0400` and
+UID:GID `10001:10001`. It prints the credentials directory. Core and its
+worker receive read-only file mounts. `pins.json` contains the pinned
+publisher, selected version and release records for Core. It must match the
+approved import. Use file paths only, and keep the contents out of shell output,
+container images, source control and any AI session.
+
+Suspend the offline template if one is active. Set `RUNTIME` to the ID from the
+build, `CONFIG` to the private config and `CREDENTIALS` to the absolute
+credentials directory. The explicit activation recreates services on the
+same store volumes. It also invalidates cached decisions for the registered
+shops so the peer must confirm them afresh.
+
+```sh
+./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
+  --runtime "$RUNTIME" --config "$CONFIG" --credentials "$CREDENTIALS" --confirm
+./install.sh studio status
+```
+
+Finish ownership and purchase confirmation for each shop in the dashboard,
+then validate and publish that shop's design. Check a storefront page and
+cart in a separate browser. The basic installation exposes one public storefront
+host. The registered-shop list controls licence checks. Additional public hosts
+need a separately configured storefront route. A fifth ID is rejected even if
+one purchase covers all your own shops.
+
+## AI edits, suspension and recovery
+
+Give your agent the approved design draft and its revision first. Validate,
+compare and preview before publishing as the shop owner. For an authorized
+self-hosted code change, work in the release's `edit/src` or `edit/studio.css`.
+Keep credentials and buyer data outside the agent workspace. Only these files
+are read by `studio build --local-edits`. The installer retains the original,
+ignores build-script, lockfile and integration edits, and produces a separate
+runtime, which you can review before selecting it with `studio activate`.
+Local code executes on the shop server, so review it before activation.
+
+`./install.sh studio suspend` returns to the ordinary storefront on the same
+volumes. A revocation or expiry also returns visitors to the ordinary layout
+under the Core entitlement rules. Products, orders and saved design versions
+remain in Core. A backup captures shop data and its designs; keep the exact
+archive, authorized edits and current installation identity separately and
+protected. Never restore old peer credentials or decisions as current rights.
+Update, rollback and data restore suspend the optional profile. Rebuild on the
+newly active installer, confirm the current identity and trust with the operator,
+and activate only after that review. The stored design can be selected again
+when the new peer check confirms the required right.

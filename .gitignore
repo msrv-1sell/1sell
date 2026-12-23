@@ -11,6 +11,7 @@
 *.dump
 *.sql.gz
 *.tar.gz
+*.tgz
 *.log
 owner.json
 

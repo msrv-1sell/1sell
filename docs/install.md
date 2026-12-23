@@ -80,6 +80,8 @@ Choose **Войти по паролю** (Sign in with password). No email code i
 3. Under **Заказы** (Orders) in the dashboard, expand the matching row and select **Открыть заказ** (Open order). Check the status **Новый** (New), SKU, two units at 125 RUB each and a total of 250 RUB. If the response was lost, keep the same tab open. Choose **Проверить отправку заказа** (Check submission) to send the same order ID and original details again. The server may accept it if the first request never arrived. On **Заказ уже создан** (Order created), use **Открыть заказ** (Open order). The cart stays intact after a retry. Do not order the contents again. If the tab was closed or the result is still uncertain, reconcile the order list before taking further action.
 4. Sign in again and check the same order after an isolated [backup and recovery test](operations.md). A successful test does not establish readiness to accept real orders.
 
+For a purchased Studio Pro `.tgz`, use the separate [self-hosted package guide](studio-pro-package.md) with a compatible installer. This optional profile retains the existing shop and uses a separate ownership confirmation for each registered shop.
+
 ## Check manual payment
 
 A fresh installation reserves stock for storefront orders. Before upgrading an existing store, read the [transition instructions](operations.md). Existing orders retain their original terms.

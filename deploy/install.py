@@ -26,6 +26,10 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "deploy"))
+import studio_package
+import studio_profile
+
 HOME = ROOT / ".local"
 STATE = HOME / "state.json"
 OWNER = HOME / "owner.json"
@@ -59,6 +63,7 @@ RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842
 # These two earlier 0.1.46 builds share checkout and schema 0092 with rc.3.
 RC1_046_MANIFEST = "378515540e505cc5bccd34b6b3eae15362bd12402bdd0b95564cc9deeba15018"
 RC2_046_MANIFEST = "ed3977cd950afcbf203f43f1dca74d6fe45cd9bda999179944c828add45a51b1"
+RC3_046_MANIFEST = "7371b67aafe4b6591168aae5b51dbde05c5a602ca1d0427b08c065ab718bc351"
 LEGACY = "legacy-v1"
 
 
@@ -228,7 +233,7 @@ def release(cfg):
 
 
 def compatible_0092():
-    return {RC1_046_MANIFEST, RC2_046_MANIFEST, digest(LOCK)}
+    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, digest(LOCK)}
 
 
 def check_manual_build(cfg):
@@ -290,12 +295,14 @@ def docker(*args, env=None, data=None, out=None, capture=False, interactive=Fals
         return result.stdout.decode().strip()
 
 
-def compose(cfg, *args, **kwargs):
+def compose(cfg, *args, studio_candidate=None, **kwargs):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("COMPOSE_", "INSTALLER_CHECKOUT_", "ON_PREM_CHECKOUT_"))}
+           if not k.startswith(("COMPOSE_", "INSTALLER_CHECKOUT_", "ON_PREM_CHECKOUT_", "STUDIO_RELEASE_", "STUDIO_DESIGN_", "STUDIO_PRO_"))}
     env.update(cfg, COMPOSE_PARALLEL_LIMIT="1", **checkout_environment(cfg))
     files = ["-f", release(cfg) / "compose.yaml"]
     if extra := template_override(cfg):
+        files.extend(("-f", extra))
+    if extra := (studio_candidate or studio_override(cfg)):
         files.extend(("-f", extra))
     return docker("compose", "--env-file", "/dev/null", "-p", cfg["PROJECT"],
                   *files, *args, env=env, **kwargs)
@@ -303,6 +310,236 @@ def compose(cfg, *args, **kwargs):
 
 def template_root():
     return HOME / "storefront-entitlements"
+
+
+def studio_root():
+    return HOME / "studio-pro"
+
+
+def studio_build_supported(cfg):
+    folder = release(cfg)
+    lock = json.loads(private(folder / "versions.json").read_bytes())
+    core = folder / "1sell-core/src/core/services/studio_release_onprem.py"
+    return (lock["components"]["1sell-storefront"]["commit"] == studio_package.HOST
+            and core.is_file() and 'credentials.owner_key("STUDIO_RELEASE_MTLS_OWNER_REF_KEY")' in core.read_text())
+
+
+def studio_state(root):
+    path = root / "active.json"
+    return studio_package.json_object(private(path).read_bytes()) if os.path.lexists(path) else None
+
+
+def studio_override(cfg):
+    root = studio_root()
+    if not os.path.lexists(root / "active.json"):
+        return None
+    try:
+        directory(root)
+        state = studio_state(root)
+        if state is None or state["build_id"] != cfg["BUILD_ID"] or not studio_build_supported(cfg):
+            return None
+        require(not (template_root() / "enabled").is_file(), "The offline template is already enabled.")
+        require(re.fullmatch(studio_package.DIGEST, state["archive"]) and re.fullmatch(r"[0-9a-f]{16}", state["runtime"]),
+                "Invalid Studio runtime selection.")
+        config = studio_profile.settings(state["settings"], installation_identity()["installation_id"])
+        version = state["version"]
+        require(re.fullmatch(studio_package.VERSION, version), "Invalid Studio version.")
+        override = studio_profile.override(config, Path(state["credentials"]), version,
+                                           root / "builds" / state["archive"] / state["runtime"] / "runtime")
+        path = release(cfg) / "studio.compose.json"
+        # Compose interpolates $ even in JSON. Do not retain a generated override in a backup.
+        write(path, override)
+        return path
+    except (Failure, OSError, TypeError, ValueError, KeyError):
+        info("Studio Pro profile disabled. Check the local operator settings.")
+        return None
+
+
+def studio_archive(root, identifier):
+    require(re.fullmatch(studio_package.DIGEST, identifier), "Use the Studio archive SHA-256 printed at import.")
+    folder = root / "packages" / identifier
+    require(folder.is_dir() and not folder.is_symlink(), "Import the Studio archive first.")
+    directory(folder)
+    pin = studio_package.json_object(private(folder / "pin.json").read_bytes())
+    raw = studio_package.read(private(folder / "package.tgz"))
+    require(studio_package.hash_bytes(raw) == identifier == pin["release"]["sha256"], "Stored Studio archive checksum mismatch.")
+    return folder, pin, raw
+
+
+def studio_import(root, args):
+    raw, pin = studio_package.verified(args.archive, args.pin, args.pin_sha256, args.release, args.release_sha256)
+    row = pin["release"]
+    files, _ = studio_package.unpack(raw, row["version"].removeprefix("v"))
+    parent = directory(root / "packages")
+    target = parent / row["sha256"]
+    if os.path.lexists(target):
+        _, previous, original = studio_archive(root, row["sha256"])
+        require(previous == pin and raw == original, "Studio import differs from the accepted original.")
+    else:
+        with tempfile.TemporaryDirectory(dir=root) as work:
+            ready = directory(Path(work) / "verified")
+            write(ready / "package.tgz", raw, mode=0o400)
+            write(ready / "pin.json", pin, mode=0o400)
+            studio_package.materialize(ready / "edit", files)
+            ready.rename(target)
+            sync_directory(parent)
+    print(json.dumps({"archive_sha256": row["sha256"], "version": row["version"].removeprefix("v"), "status": "imported"}))
+
+
+def studio_build(cfg, root, args):
+    package, pin, raw = studio_archive(root, args.archive_sha256)
+    version = pin["release"]["version"].removeprefix("v")
+    parent = directory(directory(root / "builds") / args.archive_sha256)
+    identifier = secrets.token_hex(8)
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        app = directory(Path(work) / "storefront")
+        archive, prefix = sources()["1sell-storefront"]
+        require(prefix == "1sell-storefront-" + studio_package.HOST, "Studio requires the pinned storefront source.")
+        unpack(archive, prefix, app)
+        ready = directory(Path(work) / "ready")
+        studio_package.build(ready, app, args.dependencies, raw, version, package / "edit" if args.local_edits else None)
+        write(ready / "build.json", {"build_id": cfg["BUILD_ID"], "archive": args.archive_sha256,
+                                    "runtime": identifier, "version": version, "edited": args.local_edits,
+                                    "inventory": studio_package.runtime_digest(ready / "runtime")})
+        ready.rename(parent / identifier)
+        sync_directory(parent)
+    print(json.dumps({"runtime": identifier, "version": version, "edited": args.local_edits}))
+
+
+def studio_activate(cfg, root, args):
+    require(re.fullmatch(r"[0-9a-f]{16}", args.runtime), "Invalid Studio runtime ID.")
+    _, pin, _ = studio_archive(root, args.archive_sha256)
+    require(not (template_root() / "enabled").is_file(), "Suspend the offline template before enabling Studio Pro.")
+    config = studio_profile.settings(studio_package.json_object(studio_package.read(private(args.config), 4096)),
+                                     installation_identity()["installation_id"])
+    candidate = root / "builds" / args.archive_sha256 / args.runtime
+    state = studio_package.json_object(private(candidate / "build.json").read_bytes())
+    row = pin["release"]
+    require(state["build_id"] == cfg["BUILD_ID"] and state["archive"] == args.archive_sha256
+            and state["runtime"] == args.runtime and state["version"] == row["version"].removeprefix("v"),
+            "Build Studio for this installation and release first.")
+    require(state["inventory"] == studio_package.runtime_digest(candidate / "runtime"), "Studio runtime checksum mismatch.")
+    override = studio_profile.override(config, args.credentials, state["version"], candidate / "runtime")
+    state.update(settings=config, credentials=str(args.credentials))
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        overlay_file = Path(work) / "studio.compose.json"
+        write(overlay_file, override)
+        with tempfile.TemporaryFile(dir=root) as input:
+            input.write(json.dumps([row, pin["publisher_id"]]).encode())
+            input.seek(0)
+            compose(cfg, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "core",
+                    "-IB", "-c", studio_profile.CHECK, data=input, studio_candidate=overlay_file)
+    studio_switch(cfg, root, state)
+    info("Studio profile active. Confirm ownership separately for each registered store in the dashboard.")
+
+
+def studio_stop_after_failure(cfg, marker):
+    marker.unlink(missing_ok=True)
+    sync_directory(marker.parent)
+    try:
+        compose(cfg, "stop", "ingress", "storefront", "seller", "core", "worker", "beat")
+    except Failure:
+        raise Failure("Could not stop the Studio services. Check local service status before reopening access.") from None
+    raise Failure("Could not restore the previous storefront services. Run the standard installer to resume.")
+
+
+def studio_switch(cfg, root, state):
+    old = studio_state(root)
+    marker = root / "active.json"
+    write(marker, state)
+    try:
+        require(studio_override(cfg), "Cannot prepare the private Studio configuration.")
+        start(cfg)
+    except BaseException:
+        if old is None:
+            marker.unlink(missing_ok=True)
+        else:
+            write(marker, old)
+        try:
+            start(cfg)
+        except Exception:
+            if old is not None:
+                marker.unlink(missing_ok=True)
+                sync_directory(root)
+                try:
+                    start(cfg)
+                except Exception:
+                    studio_stop_after_failure(cfg, marker)
+                raise Failure("The previous Studio runtime could not resume. The standard storefront is active.") from None
+            studio_stop_after_failure(cfg, marker)
+        raise
+
+
+def studio_suspend(cfg):
+    root = studio_root()
+    marker = root / "active.json"
+    if os.path.lexists(root):
+        directory(root)
+        marker.unlink(missing_ok=True)
+        sync_directory(root)
+    try:
+        start(cfg)
+    except Exception:
+        if root.exists():
+            studio_stop_after_failure(cfg, marker)
+        raise
+    info("Standard storefront active. Studio originals and edits are retained.")
+
+
+def studio_registration(cfg, root, args):
+    identity = installation_identity(create=True)["installation_id"]
+    folder = root / "registration"
+    helper = ROOT / "deploy/studio_register.py"
+    command = ["run", "--rm", "--network", "none", "--pull", "never", "--read-only", "--user", "0:0",
+               "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+               "--security-opt", "no-new-privileges", "--entrypoint", "python",
+               "--mount", template_bind(helper, "/studio_register.py", True)]
+    image = f"{cfg['PROJECT']}-core:{cfg['BUILD_ID']}"
+    if args.studio_action == "register":
+        if not os.path.lexists(folder):
+            with tempfile.TemporaryDirectory(dir=root) as work:
+                path = directory(Path(work) / "registration")
+                directory(path / "credentials")
+                docker(*command, "--mount", template_bind(path, "/work"), image,
+                       "-IB", "/studio_register.py", "register", identity)
+                write(path / "identity", identity.encode())
+                path.rename(folder)
+                sync_directory(root)
+        require(private(directory(folder) / "identity").read_text() == identity, "Studio registration identity changed.")
+        print(json.dumps({"installation_id": identity, "csr": str(folder / "client.csr")}))
+        return
+    require(os.path.lexists(folder) and private(directory(folder) / "identity").read_text() == identity,
+            "Create the local Studio registration first.")
+    require(args.reply.resolve(strict=True) == args.reply and args.reply.is_dir(),
+            "Use an absolute directory for the Studio operator reply.")
+    names = {"publisher.pem", "pins.json", "ca.pem", "client.pem"}
+    require({item.name for item in args.reply.iterdir()} == names, "Unexpected or missing Studio registration reply files.")
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        stage = directory(Path(work) / "reply")
+        for name in sorted(names):
+            write(stage / name, studio_package.read(args.reply / name, 128 * 1024))
+        docker(*command, "--mount", template_bind(folder, "/work"),
+               "--mount", template_bind(stage, "/reply", True), image, "-IB", "/studio_register.py", "provision")
+    tuple(studio_profile.credential_paths(folder / "credentials"))
+    print(json.dumps({"credentials": str(folder / "credentials"), "status": "provisioned"}))
+
+
+def manage_studio(cfg, args):
+    root = studio_root()
+    if args.studio_action == "status":
+        print(json.dumps({"enabled": bool(studio_override(cfg)), "supported": studio_build_supported(cfg)}))
+        return
+    if args.studio_action == "suspend":
+        return studio_suspend(cfg)
+    require(studio_build_supported(cfg), "Install the matching Core, dashboard and storefront before enabling Studio Pro.")
+    directory(root)
+    if args.studio_action in {"register", "provision"}:
+        return studio_registration(cfg, root, args)
+    if args.studio_action == "import":
+        return studio_import(root, args)
+    if args.studio_action == "build":
+        return studio_build(cfg, root, args)
+    return studio_activate(cfg, root, args)
 
 
 def sync_directory(path):
@@ -321,7 +558,8 @@ def save_installation_identity(identity):
 def installation_identity(create=False):
     path = HOME / "installation-identity.json"
     if not os.path.lexists(path):
-        require(create and not os.path.lexists(template_root()),
+        require(create and not os.path.lexists(template_root())
+                and not any(os.path.lexists(studio_root() / name) for name in ("registration", "active.json")),
                 "The installation identity is missing. Recover the current operator state.")
         identity = {"installation_id": str(uuid.uuid4()), "storefront_initialized": False}
         save_installation_identity(identity)
@@ -516,6 +754,8 @@ def warn_template_change(action):
 
 
 def manage_template(cfg, args):
+    if args.template_action not in {"identity", "suspend"}:
+        require(not studio_override(cfg), "Suspend Studio Pro before enabling offline storefront templates.")
     root = template_root()
     command = args.template_action
     if command != "identity":
@@ -888,7 +1128,7 @@ def check_update_source(old, confirmed):
     require(old.get(CHECKOUT) == MANUAL
             and digest(private(root / "versions.json")) in allowed
             and private(root / "schema").read_text() == expected and schema(old) == expected,
-            "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1, 0.1.46-rc.2 or current manual-v2 build.")
+                "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1–rc.3 or current manual-v2 build.")
     if crossing:
         info("WARNING: Schema 0092 cannot roll back to 0086. Stop external traffic and retain a verified "
              "pre-upgrade backup. Recover rc.6 only in isolation. Never run both copies for customers.")
@@ -1007,6 +1247,7 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
     safety = None
     switched = False
     changing_settings = False
+    former_studio = None
     try:
         if exists:
             safety = snapshot(old)
@@ -1017,6 +1258,12 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
                 require_empty_checkout(old)
             # Remove stopped containers, never their volumes. Enforce fresh mounts.
             compose(old, "down")
+        marker = studio_root() / "active.json"
+        if os.path.lexists(marker):
+            former_studio = private(marker).read_bytes()
+            marker.unlink()
+            sync_directory(marker.parent)
+            info("Studio Pro suspended for this data or build change. The original and edits are retained.")
         if copy:
             root = template_root()
             if os.path.lexists(root):
@@ -1041,6 +1288,8 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
             info("Restarting the previous installation.")
             if safety and changing_settings:
                 copy_settings(safety)
+            if former_studio is not None and not copy:
+                write(marker, former_studio)
             start(old)
         raise
     return cfg
@@ -1137,6 +1386,27 @@ def main():
     document = commands.add_parser("import")
     document.add_argument("document", nargs="?", default="-")
     document.add_argument("--card", type=Path, help="Install a matching updated declaration with this signed document")
+    studio = sub.add_parser("studio", help="Manage an optional self-hosted Studio Pro release", allow_abbrev=False)
+    actions = studio.add_subparsers(dest="studio_action", required=True)
+    command = actions.add_parser("import", allow_abbrev=False)
+    for name in ("archive", "pin", "release"):
+        command.add_argument("--" + name, type=Path, required=True)
+    command.add_argument("--pin-sha256", required=True)
+    command.add_argument("--release-sha256", required=True)
+    command = actions.add_parser("build", allow_abbrev=False)
+    command.add_argument("--archive-sha256", required=True)
+    command.add_argument("--dependencies", type=Path, required=True)
+    command.add_argument("--local-edits", action="store_true")
+    command = actions.add_parser("activate", allow_abbrev=False)
+    command.add_argument("--archive-sha256", required=True)
+    command.add_argument("--runtime", required=True)
+    command.add_argument("--config", type=Path, required=True)
+    command.add_argument("--credentials", type=Path, required=True)
+    command.add_argument("--confirm", action="store_true", required=True)
+    actions.add_parser("status")
+    actions.add_parser("suspend")
+    actions.add_parser("register")
+    actions.add_parser("provision", allow_abbrev=False).add_argument("--reply", type=Path, required=True)
     args = parser.parse_args()
     action = args.action or "install"
     directory(HOME)
@@ -1165,6 +1435,8 @@ def main():
                 "Finish the interrupted password rotation before continuing.")
         if action == "storefront-template":
             return manage_template(cfg, args)
+        if action == "studio":
+            return manage_studio(cfg, args)
         if action == "backup":
             require(volumes(cfg) == 3, "Missing volumes. Restore a verified backup before continuing.")
             try:
@@ -1199,7 +1471,7 @@ if __name__ == "__main__":
     try:
         require(sys.version_info >= (3, 11), "Python 3.11 or later is required.")
         sys.exit(main())
-    except Failure as exc:
+    except (Failure, studio_package.Invalid) as exc:
         info(str(exc))
     except BlockingIOError:
         info("Another operation is in progress.")

@@ -9,6 +9,7 @@ import secrets
 import ssl
 import subprocess
 import sys
+import tempfile
 
 INSTALL = "./install.sh"
 SMOKE = (sys.executable, "-IB", "tests/smoke.py")
@@ -201,6 +202,7 @@ def install():
     key = checkout_mode(True)
     schema_check(True)
     original = owner()
+    studio_registration()
     flow = os.environ.get("CHECKOUT_FLOW")
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
     run("PRODUCT_ORDER", *SMOKE, "--create", "--browser", "--review", *(["--retry"] if flow == "retry" else []))
@@ -213,6 +215,37 @@ def install():
     run("ROTATE_PASSWORD", INSTALL, "rotate-password")
     check(owner() != original, "NEW_PASSWORD")
     run("ORDER_AFTER_ROTATION", *SMOKE, "--verify")
+
+
+def studio_registration():
+    first = json.loads(run("STUDIO_CSR", INSTALL, "studio", "register"))
+    check(first == json.loads(run("STUDIO_CSR_REPEATED", INSTALL, "studio", "register")), "STUDIO_SAME_REGISTRATION")
+    check(first["installation_id"] == json.loads(run("LOCAL_IDENTITY", INSTALL, "identity"))["installation_id"],
+          "STUDIO_INSTALLATION_BINDING")
+    csr = Path(first["csr"])
+    check(csr.is_relative_to(Path.cwd() / ".local"), "STUDIO_LOCAL_CSR")
+    run("STUDIO_CHECK_CSR", "openssl", "req", "-in", csr, "-noout", "-verify")
+    for name in ("client.key", "owner-ref.key"):
+        info = (csr.parent / "credentials" / name).stat()
+        check((info.st_uid, info.st_gid, info.st_nlink, info.st_mode & 0o777) == (10001, 10001, 1, 0o400),
+              "STUDIO_LOCAL_KEY_PERMISSIONS")
+    with tempfile.TemporaryDirectory() as work:
+        folder = Path(work)
+        reply = folder / "reply"
+        reply.mkdir(mode=0o700)
+        key = folder / "fixture-ca.key"
+        ca = reply / "ca.pem"
+        run("STUDIO_TEST_CA", "openssl", "req", "-new", "-newkey", "rsa:2048", "-x509", "-nodes", "-days", "1",
+            "-subj", "/CN=Studio Test CA", "-keyout", key, "-out", ca)
+        run("STUDIO_SIGN_TEST_CSR", "openssl", "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", key, "-set_serial", "1",
+            "-days", "1", "-out", reply / "client.pem")
+        (reply / "publisher.pem").write_bytes(run("STUDIO_TEST_PUBLIC_KEY", "openssl", "x509", "-in", ca, "-pubkey", "-noout"))
+        (reply / "pins.json").write_text("{}\n")
+        registered = json.loads(run("STUDIO_PROVISION", INSTALL, "studio", "provision", "--reply", reply))
+        check(Path(registered["credentials"]) == csr.parent / "credentials", "STUDIO_PROVISIONED_LOCAL_FILES")
+        run("STUDIO_PROVISION_REPEATED", INSTALL, "studio", "provision", "--reply", reply)
+    status = json.loads(run("STUDIO_DISABLED", INSTALL, "studio", "status"))
+    check(status == {"enabled": False, "supported": True}, "STUDIO_REGISTRATION_IS_NOT_ACTIVATION")
 
 
 def volumes():
@@ -375,8 +408,8 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2")
-    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.3"
+    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2", "0.1.46-rc.3")
+    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.4"
           and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)

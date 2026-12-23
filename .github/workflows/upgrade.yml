@@ -18,6 +18,8 @@ jobs:
             previous: "0ad6dff329781acf435e87c43b69b4f82bca9b40"
           - release: 0.1.46-rc.2
             previous: "a7eb3ef49329fce003cda785a38af08eedb2e456"
+          - release: 0.1.46-rc.3
+            previous: "f62bb1f64cfdc13b307cb8d06366dd18d2268648"
     name: Upgrade from ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
