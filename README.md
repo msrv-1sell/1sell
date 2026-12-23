@@ -4,9 +4,9 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use [1sell 0.1.46-rc.3](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.46-rc.3) only on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [0.1.46-rc.3 release notes and limitations](docs/preview-0.1.46-rc.3.md).
+**Testing preview.** This installer targets 1sell 0.1.46-rc.4. Use it on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.46-rc.4.md).
 
-**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading from 0.1.46-rc.1 or 0.1.46-rc.2 keeps schema 0092. The move to 0092 from 0.1.45-rc.6 with reserved checkout is one way. Read the [update and recovery procedure](docs/operations.md#update) first.
+**Fresh installations** reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrading from 0.1.46-rc.1, rc.2 or rc.3 keeps schema 0092. The move to 0092 from 0.1.45-rc.6 with reserved checkout is one way. Read the [update and recovery procedure](docs/operations.md#update) first.
 
 ## Install locally
 
@@ -16,22 +16,15 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download [1sell-installer-0.1.46-rc.3.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.3/1sell-installer-0.1.46-rc.3.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.46-rc.3/SHA256SUMS) into an empty directory. The checksum covers the installer asset. Run the following commands there and stop if verification fails.
+From the [releases page](https://github.com/msrv-1sell/1sell/releases), download the installer attachment and `SHA256SUMS` from the same release into an empty directory. For 0.1.46-rc.4, verify and extract them as follows. Stop if checksum verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
-tar -xzf 1sell-installer-0.1.46-rc.3.tar.gz &&
-cd 1sell-0.1.46-rc.3
+tar -xzf 1sell-installer-0.1.46-rc.4.tar.gz &&
+cd 1sell-0.1.46-rc.4
 ```
 
 If you have already extracted the verified installer, open that directory. Check the `release` field in [`versions.json`](versions.json) before continuing.
-
-### From Git
-
-```sh
-git clone --branch v0.1.46-rc.3 --single-branch https://github.com/msrv-1sell/1sell.git &&
-cd 1sell
-```
 
 ### Run the installer
 
@@ -48,6 +41,8 @@ Open `https://localhost:8443` for the storefront or `https://localhost:9443` for
 ## Find extensions
 
 Open **Мастер запуска** (Setup guide) in the owner dashboard. Try **Центр расширений** (Extension center) or **Оформление витрины** (Storefront appearance). Both sections have an English interface. The [first-order walkthrough](docs/install.md#check-the-shop-before-the-first-order) works without a community membership, a purchase or a GitSell account.
+
+Studio Pro is a separate, optional package. The installer includes an opt-in workflow for operators who already have the approved package and registration records. See the [Studio Pro package guide](docs/studio-pro-package.md).
 
 For optional extensions, use the 1sell platform filter in the [international GitSell.tech catalogue](https://gitsell.tech/catalog/?platform=1sell) or the [Russian GitSell.ru catalogue](https://gitsell.ru/?platform=1sell). The [1sell registry](https://github.com/msrv-1sell/1sell-registry) describes compatibility and capabilities. Check the extension's supported 1sell version, countries, permissions and installation instructions. Availability, price and download rights come from the listing in your region. The [paid connector guide](docs/install.md#paid-connectors) explains how to check prices and access for Ozon, Wildberries and Yandex Market. Keep real providers disabled in this preview.
 

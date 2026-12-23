@@ -13,17 +13,18 @@ activate Studio Pro.
 
 In GitSell.ru, open **Мои подписки**, select your Studio Pro invoice, and
 obtain the retained release attachment and the terms recorded with that invoice.
-Use the attachment file name and the exact SHA-256 from the approved release
-record. The hosting platform's automatic source snapshot is a different file.
-Request the private registration kit from the supplier's verified support
-channel for that invoice. It contains the `1sell-studio-release-v1` `pin.json`
+The hosting platform's automatic source snapshot is a different file.
+Request the private registration kit for that invoice at `support@gitsell.ru`.
+It contains the `1sell-studio-release-v1` `pin.json`
 for the approved GitSell release and a separate `release.json` recording the
-supplier's verification of the private GitHub release and asset. Obtain both
-file SHA-256 values through the supplier's independently verified channel.
+supplier's verification of the private GitHub release and asset. On the Studio Pro
+listing on GitSell.ru, independently check the SHA-256 for the attachment,
+`pin.json` and `release.json` against your three files. The checksum file in
+the kit verifies the transfer. Read the expected values from the listing itself.
+If a value is missing or differs, stop before import and ask support to verify it.
 The two records have the same publisher, repository and release fields, with
 `verified_at` and `available_at` present only in `pin.json`.
-Request those limited records if they are missing. An invoice, a purchase token,
-or a downloaded HTML page cannot replace them. Keep these records private.
+Use the two JSON records for import and keep them private.
 
 Set `ARCHIVE`, `ARCHIVE_SHA256`, `PIN`, `PIN_SHA256`, `RELEASE` and
 `RELEASE_SHA256` to the approved inputs. Use absolute paths and keep the downloaded file's original
@@ -89,8 +90,8 @@ exist in the browser cache.
 
 Run `./install.sh studio register`. It creates or reuses the installation UUID,
 generates a 3072-bit RSA key and a separate owner-reference key locally,
-and prints a path to the CSR (`client.csr`). Provide only the UUID, the CSR
-and the list of shops to the verified operator. Keep `client.key` and
+and prints a path to the CSR (`client.csr`). Send the purchase reference,
+UUID, CSR and list of shop IDs to `support@gitsell.ru`. Keep `client.key` and
 `owner-ref.key` on your server. Repeating registration keeps the same keys.
 The operator returns the service ID, HTTPS mTLS origin, registered shop IDs,
 the signed client certificate and the trust files. Enrollment still requires confirming ownership in each
@@ -129,12 +130,16 @@ shops so the peer must confirm them afresh.
 ./install.sh studio status
 ```
 
-Finish ownership and purchase confirmation for each shop in the dashboard,
-then validate and publish that shop's design. Check a storefront page and
-cart in a separate browser. The basic installation exposes one public storefront
+For each shop, start linking as its owner in the 1sell dashboard. In **Мои
+подписки** on GitSell.ru, open the same paid purchase, select **Привязать установку
+для лицензии** (Link an installation for the licence) and confirm using that
+shop's code. Return to the same 1sell session to finish linking. Start a new
+request if the code expired. Validate and publish the shop's design, then check
+a storefront page and cart in a separate browser. The basic installation exposes one public storefront
 host. The registered-shop list controls licence checks. Additional public hosts
-need a separately configured storefront route. A fifth ID is rejected even if
-one purchase covers all your own shops.
+need a separately configured storefront route. A fifth shop requires a separate
+installation UUID, CSR, certificate and registration kit, even if the purchase
+covers all of your shops.
 
 ## Rotate the client certificate or CA
 
