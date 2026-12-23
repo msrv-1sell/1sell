@@ -68,6 +68,7 @@ def override(config, creds, version, runtime):
     key_values = list(credential_paths(creds))
     files = {key: SECRET_MOUNT + path.name for key, path in key_values}
     transport = {
+        "STUDIO_DESIGN_ENABLED": "1",
         "STUDIO_RELEASE_ENABLED": "1",
         "STUDIO_RELEASE_MTLS_ENABLED": "1",
         "STUDIO_RELEASE_MTLS_REGISTERED_STORES_ENABLED": "1",
@@ -82,7 +83,7 @@ def override(config, creds, version, runtime):
     need(all(p.is_dir() and not p.is_symlink() for p in (runtime, runtime / ".next", runtime / "studio-pro")),
          "Missing verified Studio runtime.")
     return {"services": {
-        "core": {"environment": transport | {"STUDIO_DESIGN_ENABLED": "1"}, "volumes": volumes, "networks": ["studio_outbound"]},
+        "core": {"environment": transport, "volumes": volumes, "networks": ["studio_outbound"]},
         "worker": {"environment": {key: value for key, value in transport.items() if key not in WITNESS},
                    "volumes": worker_volumes, "networks": ["studio_outbound"]},
         "beat": {"environment": {"STUDIO_RELEASE_MTLS_ENABLED": "1"}},
@@ -98,6 +99,9 @@ def override(config, creds, version, runtime):
 # decision must be refreshed by the peer after activating or restoring a profile.
 CHECK = '''
 import json, sys
+# Isolated Python deliberately omits the working directory. This is the
+# fixed source root of the pinned Core image, independent of host env or CWD.
+sys.path.insert(0, "/app")
 from sqlalchemy import text
 from src.core.db import session_scope
 from src.core.services import studio_release as licenses, studio_release_onprem as delivery
@@ -106,7 +110,8 @@ expected, publisher = json.load(sys.stdin)
 trust = licenses.trust_configuration()
 if (trust is None or trust.pins.publisher_id != publisher or trust.pin() is None
         or trust.pin().model_dump(mode="json") != expected or not delivery.registered_mode()):
-    raise SystemExit(1)
+    print("STUDIO_PROFILE_UNCONFIGURED", file=sys.stderr)
+    raise SystemExit(4)
 shops = sorted(delivery.registered_stores())
 if not all(delivery.configured(trust, shop) is not None for shop in shops):
     raise SystemExit(1)

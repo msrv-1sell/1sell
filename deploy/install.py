@@ -344,8 +344,9 @@ def studio_override(cfg):
         config = studio_profile.settings(state["settings"], installation_identity()["installation_id"])
         version = state["version"]
         require(re.fullmatch(studio_package.VERSION, version), "Invalid Studio version.")
-        override = studio_profile.override(config, Path(state["credentials"]), version,
-                                           root / "builds" / state["archive"] / state["runtime"] / "runtime")
+        runtime = root / "builds" / state["archive"] / state["runtime"] / "runtime"
+        require(state["inventory"] == studio_package.runtime_digest(runtime), "Studio runtime checksum mismatch.")
+        override = studio_profile.override(config, Path(state["credentials"]), version, runtime)
         path = release(cfg) / "studio.compose.json"
         # Compose interpolates $ even in JSON. Do not retain a generated override in a backup.
         write(path, override)

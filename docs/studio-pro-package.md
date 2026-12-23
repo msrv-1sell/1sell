@@ -79,7 +79,11 @@ the published package for an unedited build. The built storefront runtime and
 MIT notices remain on disk under `.local/studio-pro`. The standard Docker
 images only contain public application code. The running storefront mounts
 the compiled private files read-only, with a writable temporary cache.
-Visitors necessarily receive the compiled client JS and CSS used by the shop.
+The browser loads the Studio renderer and its styles after Core allows the
+published design for that shop. The standard storefront remains usable if the
+deferred download fails. When a later check removes access, the live page
+switches back and removes the Studio styles. Previously loaded chunks can still
+exist in the browser cache.
 
 ## Activate after registration
 
@@ -146,7 +150,9 @@ Local code executes on the shop server, so review it before activation.
 `./install.sh studio suspend` returns to the ordinary storefront on the same
 volumes. A revocation or expiry also returns visitors to the ordinary layout
 under the Core entitlement rules. Products, orders and saved design versions
-remain in Core. A backup captures shop data and its designs; keep the exact
+remain in Core. The installer checks the selected runtime's inventory on
+activation, restart and rollback. A build with changed files cannot be used.
+A backup captures shop data and its designs. Keep the exact
 archive, authorized edits and current installation identity separately and
 protected. Never restore old peer credentials or decisions as current rights.
 Update, rollback and data restore suspend the optional profile. Rebuild on the

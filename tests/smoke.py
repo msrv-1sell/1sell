@@ -349,8 +349,9 @@ def extension_check(page, origin, width):
             button.press("Enter")
             dialog = page.get_by_role("dialog")
             dialog.wait_for()
+            print(f"EXTENSIONS_{width}_{'BUILTIN' if selectable else 'STUDIO'}_DISCLOSURE", file=sys.stderr, flush=True)
             publisher_details(dialog, locale, label.split(" · ")[1],
-                              "1sell" if selectable else "Studio Demo", selectable)
+                              "1sell" if selectable else "ООО «Манжела»", selectable)
             review = dialog.locator(".storefront-review-summary")
             review.wait_for()
             expected = (["What stays in your shop", "What goes out of view or may be lost", "What to save first"]

@@ -85,7 +85,7 @@ def run(code, *command):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if line in STAGES:
             print(f"STAGE {STAGES[line]}", flush=True)
-        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|PAID_LISTINGS|GALLERY|VERIFIED|"
+        if re.fullmatch(rb"EXTENSIONS_(390|1440)_(WIZARD|PROFILES|FILTERS|PAID_LISTINGS|GALLERY|VERIFIED|BUILTIN_DISCLOSURE|STUDIO_DISCLOSURE|"
                         rb"POLICIES|DRAFT|CANCELLED|PUBLISHED)", line):
             print(f"CHECK {line.decode('ascii')}", flush=True)
         if (re.fullmatch(rb"TEMPLATE_STAGE_(BASELINE|SYNTHETIC_KEY|INITIALIZE|FIRST_IMPORT|PUBLISH|RENEW|BACKUP|REVOKE|"
@@ -218,6 +218,25 @@ def install():
 
 
 def studio_registration():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy"))
+    from studio_profile import CHECK
+
+    print("RUN STUDIO_UNCONFIGURED_CHECK", flush=True)
+    result = subprocess.run([INSTALL, "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "core",
+                             "-IB", "-c", CHECK], input=b'[{"release_id":1},"synthetic"]\n', capture_output=True, timeout=90)
+    check(result.returncode == 4 and not result.stdout and
+          b"STUDIO_PROFILE_UNCONFIGURED" in result.stderr.splitlines(), "STUDIO_UNCONFIGURED_CHECK_REACHED_CORE")
+    # A separate worker process must execute the task rather than selecting
+    # its disabled branch. No signing material or external feed is configured.
+    worker = run("STUDIO_WORKER_TASK", INSTALL, "compose", "run", "--rm", "--no-deps", "-T",
+                 "-e", "STUDIO_DESIGN_ENABLED=1", "-e", "STUDIO_RELEASE_ENABLED=1", "-e", "STUDIO_RELEASE_MTLS_ENABLED=1",
+                 "--entrypoint", "python", "worker", "-IB", "-c",
+                 "import sys; sys.path.insert(0, '/app'); "
+                 "from src.core.celery_app import celery_app; "
+                 "assert celery_app.conf.beat_schedule['studio-onprem-release']['schedule'] == 30.0; "
+                 "from src.core.tasks.studio_release import refresh_onprem_release; print(refresh_onprem_release())")
+    check(worker.strip() == b"unavailable", "STUDIO_WORKER_TASK_ENABLED_WITHOUT_PIN")
+
     first = json.loads(run("STUDIO_CSR", INSTALL, "studio", "register"))
     check(first == json.loads(run("STUDIO_CSR_REPEATED", INSTALL, "studio", "register")), "STUDIO_SAME_REGISTRATION")
     check(first["installation_id"] == json.loads(run("LOCAL_IDENTITY", INSTALL, "identity"))["installation_id"],
@@ -338,6 +357,8 @@ def running_build(manifest):
                          "--format", "{{.Config.Image}} {{.Image}}", cid).decode().split()
         check(tag == f"{PROJECT}-{service}:{build}" and re.fullmatch("sha256:[a-f0-9]{64}", image),
               "ACTIVE_" + service.upper())
+        check(run("INSPECT_IMAGE_" + service.upper(), "docker", "image", "inspect", "--format", "{{.Id}}", tag)
+              .decode().strip() == image, "ACTIVE_IMAGE_" + service.upper())
         images[component] = image
     return images
 
@@ -440,7 +461,10 @@ def upgrade():
         expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
         run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
     active = running_build(after)
-    check(all(image != baseline[name] for name, image in active.items()), "ALL_APPLICATIONS_UPDATED")
+    # Unchanged component inputs may reuse the image ID. running_build checks
+    # the exact new build tag for every service, including reused images.
+    changed = {name for name in new["components"] if new["components"][name] != old["components"][name]}
+    check(changed and all(active[name] != baseline[name] for name in changed), "CHANGED_APPLICATIONS_UPDATED")
     declarations()
     check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
     check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")

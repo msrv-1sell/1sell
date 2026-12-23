@@ -110,6 +110,7 @@ class StudioInstaller(unittest.TestCase):
                 subset = profile.override(opts, creds, "1.0.0", runtime)["services"]
                 for name in ("core", "worker"):
                     env = subset[name]["environment"]
+                    self.assertEqual(env["STUDIO_DESIGN_ENABLED"], "1")
                     self.assertIn("STUDIO_RELEASE_MTLS_OWNER_REF_KEY_FILE", env)
                     self.assertNotIn("STUDIO_RELEASE_MTLS_OWNER_REF_KEY", env)
                     self.assertNotIn("ports", subset[name])
@@ -163,6 +164,45 @@ class StudioInstaller(unittest.TestCase):
             with self.assertRaises(installer.Failure):
                 installer.installation_identity(create=True)
             self.assertFalse((Path(work) / "installation-identity.json").exists())
+
+    def test_active_profile_detects_runtime_tampering(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(installer, "HOME", Path(work)):
+            root = installer.studio_root()
+            identifier, build, archive = "a" * 16, "b" * 16, "c" * 64
+            runtime = root / "builds" / archive / identifier / "runtime"
+            package.materialize(runtime, {".next/BUILD_ID": b"fixture", ".next/static/common.js": b"fixture",
+                                          "studio-pro/dist/index.js": b"fixture"})
+            root.chmod(0o700)
+            cfg = {"BUILD_ID": build}
+            installer.release(cfg).mkdir(parents=True)
+            data = {"build_id": build, "archive": archive, "runtime": identifier, "version": "1.0.0",
+                    "inventory": package.runtime_digest(runtime), "settings": {}, "credentials": "/unused"}
+            installer.write(root / "active.json", data)
+            with (patch.object(installer, "studio_build_supported", return_value=True),
+                  patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
+                  patch.object(profile, "settings", return_value={}),
+                  patch.object(profile, "override", return_value={"services": {}}) as overlay):
+                self.assertIsNotNone(installer.studio_override(cfg))
+                (runtime / ".next/static/common.js").write_bytes(b"changed")
+                self.assertIsNone(installer.studio_override(cfg))
+                overlay.assert_called_once()
+
+    def test_paid_artifacts_must_be_deferred_javascript(self):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work)
+            package.materialize(output, {
+                "build-manifest.json": b'{"pages":{"/_app":["static/common.js"],"/":["static/home.js"]}}',
+                "static/common.js": b"ordinary entry", "static/home.js": b"ordinary page",
+                "static/studio.js": b"data-studio-sheet and --studio-paper",
+            })
+            package.check_deferred_chunks(output)
+            (output / "static/common.js").write_bytes(b"studio-hero")
+            with self.assertRaises(package.Invalid):
+                package.check_deferred_chunks(output)
+            (output / "static/common.js").write_bytes(b"ordinary entry")
+            (output / "static/studio.css").write_bytes(b":root{--studio-paper:white}")
+            with self.assertRaises(package.Invalid):
+                package.check_deferred_chunks(output)
 
     def test_failed_switch_restores_previous_or_stops_paid_services(self):
         with tempfile.TemporaryDirectory() as work:

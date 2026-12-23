@@ -201,6 +201,67 @@ def sandbox(folder, node, modules, *args):
     need(result.returncode == 0, "The isolated Studio build failed. Check the pinned dependencies and sandbox.")
 
 
+def defer_studio(app, node, modules, version):
+    # Only the reviewed integration shape is adapted in the local build tree.
+    # The original archive and its editable project remain unchanged.
+    def replace_once(data, before, after):
+        need(data.count(before) == 1, "The storefront integration cannot use the deferred Studio adapter.")
+        return data.replace(before, after)
+
+    entry = app / "pages/_app.tsx"
+    renderer = app / "components/PrivateStudio.tsx"
+    appearance = app / "components/StoreAppearance.tsx"
+    app_text = replace_once(read(entry), b'import "@1sell/studio-pro/styles.css";\n', b'')
+    app_text = replace_once(app_text, b'import PrivateStudio from "../components/PrivateStudio";',
+                            b'import StudioGate from "../components/StudioGate";')
+    app_text = replace_once(app_text, b'<PrivateStudio>',
+                            b'<StudioGate releaseVersion={' + json.dumps(version).encode() + b'}>')
+    app_text = replace_once(app_text, b'</PrivateStudio>', b'</StudioGate>')
+    renderer_text = b"import sheet from './StudioStyle';\n" + replace_once(
+        read(renderer), b'<Head>', b'<style data-studio-sheet>{sheet}</style><Head>')
+    appearance_text = read(appearance)
+    need(b'export const usePublishedAppearance = () => useContext(AppearanceContext);' in appearance_text
+         and b'BaseStoreAppearance' not in appearance_text, "Unsupported Studio appearance provider.")
+    sandbox(app, node, modules, "-e", r"""
+const fs = require('node:fs');
+const css = fs.readFileSync('node_modules/@1sell/studio-pro/studio.css', 'utf8');
+const minify = require('next/dist/compiled/cssnano-simple');
+const compiled = require('postcss')([minify()]).process(css, {from: undefined, map: false}).css;
+fs.writeFileSync('components/StudioStyle.ts', 'export default ' + JSON.stringify(compiled), {flag: 'wx'});
+""")
+    materialize(app, {"components/StudioGate.tsx": read(Path(__file__).with_name("StudioGate.tsx"))})
+    entry.write_bytes(app_text)
+    renderer.write_bytes(renderer_text)
+    appearance.write_bytes(appearance_text + b"""
+export function BaseStoreAppearance({ children }: { children: ReactNode }) {
+  const appearance = useContext(AppearanceContext);
+  return <AppearanceContext.Provider value={{ ...appearance, layout: 'standard', studio_design: undefined }}>
+    {children}
+  </AppearanceContext.Provider>;
+}
+""")
+
+
+def check_deferred_chunks(build):
+    manifest = json_object(read(build / "build-manifest.json"))
+    pages = manifest.get("pages", {})
+    need(pages.get("/_app"), "Missing storefront entry points.")
+    eager = {chunk for chunks in pages.values() for chunk in chunks}
+    for key in ("polyfillFiles", "rootMainFiles", "lowPriorityFiles"):
+        eager.update(manifest.get(key, ()))
+    styles = b"data-studio-sheet"
+    found = False
+    for path in (build / "static").rglob("*"):
+        if path.suffix not in {".js", ".css"} or not path.is_file():
+            continue
+        data = read(path, 128 * 1024**2)
+        if any(marker in data for marker in (styles, b"studio-hero", b"--studio-paper")):
+            need(path.suffix == ".js" and path.relative_to(build).as_posix() not in eager,
+                 "Studio must remain in deferred client chunks.")
+            found = found or styles in data
+    need(found, "Missing deferred Studio styles.")
+
+
 def local_files(folder):
     sources = {}
     need((folder / "src").is_dir() and not (folder / "src").is_symlink(), "Missing Studio edit sources.")
@@ -273,7 +334,9 @@ def build(root, app, modules, package_bytes, version, edited):
         runtime.update({n: files[n] for n in NOTICES})
         runtime["package.json"] = json.dumps(metadata, sort_keys=True).encode()
         materialize(app / "node_modules" / NAME, runtime)
+        defer_studio(app, node, modules, version)
         sandbox(app, node, modules, "node_modules/next/dist/bin/next", "build")
+        check_deferred_chunks(app / ".next")
         output = root / "runtime"
         next_runtime(app / ".next", output / ".next")
         materialize(output / "studio-pro", runtime)
