@@ -142,14 +142,26 @@ CSR, купленного выпуска и магазинов. По незав�
 покупку другому издателю или владельцу.
 
 ```sh
-NEXT_CREDENTIALS=$(
-  ./install.sh studio provision --reply "$NEXT_REPLY" --stage |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["credentials"])'
+(
+  set -eu
+  STAGED=$(./install.sh studio provision --reply "$NEXT_REPLY" --stage)
+  NEXT_CREDENTIALS=$(python3 -c '
+import json, sys
+from pathlib import Path
+result = json.load(sys.stdin)
+path = Path(result["credentials"])
+if result["status"] != "staged" or not path.is_absolute() or not path.is_dir():
+    sys.exit("Подготовка Studio не вернула доступный каталог.")
+print(path)
+' <<EOF
+$STAGED
+EOF
+  )
+  ./install.sh studio suspend
+  ./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
+    --runtime "$RUNTIME" --config "$CONFIG" --credentials "$NEXT_CREDENTIALS" --confirm
+  ./install.sh studio status
 )
-./install.sh studio suspend
-./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
-  --runtime "$RUNTIME" --config "$CONFIG" --credentials "$NEXT_CREDENTIALS" --confirm
-./install.sh studio status
 ```
 
 При подготовке установщик сверяет новый сертификат с сохранённым CSR и локальным
@@ -158,8 +170,12 @@ NEXT_CREDENTIALS=$(
 изменился, используйте обновлённый конфиг, утверждённый оператором. Согласуйте
 момент смены с оператором, чтобы сервис перестал принимать прежний комплект и
 проверил право каждого магазина заново. После активации проверьте, что оформление
-доступно только ожидаемым магазинам. При отказе оставьте базовую витрину активной
-и уточните действующий комплект у оператора.
+доступно только ожидаемым магазинам. Если при смене доверия оператор отозвал
+прежнюю регистрацию, заново подтвердите владение и привяжите покупку, затем
+повторно опубликуйте дизайн после проверки права каждого магазина.
+Успешный `studio status` подтверждает только состояние локального профиля.
+При отказе оставьте базовую витрину активной и уточните действующий комплект у
+оператора.
 
 ## ИИ, возврат к базовой витрине и восстановление
 

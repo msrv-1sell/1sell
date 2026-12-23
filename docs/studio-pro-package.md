@@ -150,14 +150,26 @@ binding. This installer does not transfer a purchase to a different publisher
 or owner.
 
 ```sh
-NEXT_CREDENTIALS=$(
-  ./install.sh studio provision --reply "$NEXT_REPLY" --stage |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["credentials"])'
+(
+  set -eu
+  STAGED=$(./install.sh studio provision --reply "$NEXT_REPLY" --stage)
+  NEXT_CREDENTIALS=$(python3 -c '
+import json, sys
+from pathlib import Path
+result = json.load(sys.stdin)
+path = Path(result["credentials"])
+if result["status"] != "staged" or not path.is_absolute() or not path.is_dir():
+    sys.exit("Studio credential staging did not return a usable directory.")
+print(path)
+' <<EOF
+$STAGED
+EOF
+  )
+  ./install.sh studio suspend
+  ./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
+    --runtime "$RUNTIME" --config "$CONFIG" --credentials "$NEXT_CREDENTIALS" --confirm
+  ./install.sh studio status
 )
-./install.sh studio suspend
-./install.sh studio activate --archive-sha256 "$ARCHIVE_SHA256" \
-  --runtime "$RUNTIME" --config "$CONFIG" --credentials "$NEXT_CREDENTIALS" --confirm
-./install.sh studio status
 ```
 
 Staging checks that the new certificate matches the saved CSR and local key,
@@ -166,9 +178,12 @@ generated owner-reference key and exact purchased archive are preserved. Use
 the updated operator-approved config if the verifier origin has changed.
 Coordinate the cutover with the operator so the verifier rejects the previous
 credentials and requires a fresh decision for each shop. After activation,
-confirm that the design is available only for the expected shops. If verification
-fails, leave the standard storefront active and confirm the current trust with
-the operator.
+confirm that the design is available only for the expected shops. If the
+operator revoked the previous registration when changing trust, confirm
+ownership, link the purchase again and republish the design after the new
+entitlement check in each shop. A successful `studio status` alone only confirms
+the local profile. If verification fails, leave the standard storefront active
+and confirm the current trust with the operator.
 
 ## AI edits, suspension and recovery
 
