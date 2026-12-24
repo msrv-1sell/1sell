@@ -243,7 +243,8 @@ def studio_registration():
 
     print("RUN STUDIO_UNCONFIGURED_CHECK", flush=True)
     result = subprocess.run([INSTALL, "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "core",
-                             "-IB", "-c", CHECK], input=b'[{"release_id":1},"synthetic"]\n', capture_output=True, timeout=90)
+                             "-IB", "-c", CHECK], input=b'[{"release_id":1},"synthetic",["shop"]]\n',
+                            capture_output=True, timeout=90)
     check(result.returncode == 4 and not result.stdout and
           b"STUDIO_PROFILE_UNCONFIGURED" in result.stderr.splitlines(), "STUDIO_UNCONFIGURED_CHECK_REACHED_CORE")
     # A separate worker process must execute the task rather than selecting
@@ -256,6 +257,14 @@ def studio_registration():
                  "assert celery_app.conf.beat_schedule['studio-onprem-release']['schedule'] == 30.0; "
                  "from src.core.tasks.studio_release import refresh_onprem_release; print(refresh_onprem_release())")
     check(worker.strip() == b"unavailable", "STUDIO_WORKER_TASK_ENABLED_WITHOUT_PIN")
+
+    stores = [f"studio-{i:02d}".ljust(110, "x") for i in range(12)]
+    core = run("STUDIO_TWELVE_REGISTERED_STORES", INSTALL, "compose", "run", "--rm", "--no-deps", "-T",
+               "-e", "STUDIO_RELEASE_MTLS_REGISTERED_STORES=" + json.dumps(stores),
+               "--entrypoint", "python", "core", "-IB", "-c",
+               "import sys; sys.path.insert(0, '/app'); import json; "
+               "from src.core.services.studio_release_onprem import registered_stores; print(json.dumps(registered_stores()))")
+    check(json.loads(core) == stores, "STUDIO_CORE_RETAINS_FULL_STORE_LIST")
 
     first = json.loads(run("STUDIO_CSR", INSTALL, "studio", "register"))
     check(first == json.loads(run("STUDIO_CSR_REPEATED", INSTALL, "studio", "register")), "STUDIO_SAME_REGISTRATION")
@@ -460,12 +469,17 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2", "0.1.46-rc.3")
-    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.4"
+    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2", "0.1.46-rc.3", "0.1.46-rc.4")
+    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.5"
           and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
     identity = run("ORIGINAL_IDENTITY", INSTALL, "identity")
+    if old["release"] == "0.1.46-rc.4":
+        registration = json.loads(run("RC4_STUDIO_REGISTER", INSTALL, "studio", "register"))
+        csr = Path(registration["csr"])
+        original_csr = csr.read_bytes()
+        original_keys = studio_credential_inventory(csr.parent / "credentials")
     password = owner()
     run("CREATE_BASELINE_ORDER", *SMOKE, "--create")
     buyer = {"email": "buyer@example.com", "password": secrets.token_urlsafe(34)}
@@ -499,6 +513,11 @@ def upgrade():
     declarations()
     check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
     check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")
+    if old["release"] == "0.1.46-rc.4":
+        check(json.loads(run("RC5_STUDIO_REGISTER_REPEATED", INSTALL, "studio", "register")) == registration
+              and csr.read_bytes() == original_csr
+              and studio_credential_inventory(csr.parent / "credentials") == original_keys,
+              "STUDIO_REGISTRATION_AND_LOCAL_KEYS_RETAINED")
     check(schema_check(True) == accounts, "ACCOUNTS_RETAINED")
     seller_checkout("verify_buyer", buyer=buyer)
     check(manual_records() == sample and owner() == password, "CHECKOUT_RETAINED")

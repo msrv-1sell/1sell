@@ -61,6 +61,8 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 
 ## Update
 
+**From 0.1.46-rc.1 through rc.4 to rc.5**, schema 0092 stays in place. Close customer access and pause writes. Use the existing installer to [make and verify a backup](#back-up), retain it and keep `.local`. Replace the installer files with the verified rc.5 files, run `./install.sh verify-sources` and then `./install.sh update`. Check sign-in, orders, stock, payment settings and media before reopening one instance. The optional profile stays suspended until you rebuild and explicitly activate it with an approved registration. [Studio Pro package guide](studio-pro-package.md)
+
 **From 0.1.46-rc.1, rc.2 or rc.3 to rc.4**, schema 0092 stays in place. Block customer access and pause all writes. [Make and verify a backup](#back-up) with the current installer and keep that installer. Separately protect the [installation identity and entitlement ledger](storefront-templates.md#recovery). Replace the installer files with the verified rc.4 files and preserve `.local`. Run `./install.sh verify-sources` and `./install.sh update`. Check sign-in, orders, stock, payment settings and media before reopening one instance. The optional Studio profile stays suspended until you rebuild and explicitly activate it with the current registration. [Studio Pro package guide](studio-pro-package.md)
 
 **From 0.1.46-rc.1 or 0.1.46-rc.2 to rc.3**, schema 0092 stays in place. All three applications change. Block customer access and pause all writes. With the current installer, [make and verify a backup](#back-up). Keep that installer. Separately protect the [installation identity and entitlement ledger](storefront-templates.md#recovery). Replace the installer files with the verified rc.3 files and preserve `.local`. Run `./install.sh verify-sources`, then `./install.sh update` without the migration flag. Check sign-in, orders, reservations, payment settings and media. Reopen just one instance.
@@ -90,6 +92,8 @@ Before upgrading, pause external writes and identify any clients calling Core di
 Fresh installations already reserve stock. If rc.6 still uses legacy checkout without reservations, first reconcile outstanding orders and stock and follow the [rc.6 transition instructions using rc.6](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.6/docs/operations.md#enable-reservations-in-an-existing-shop). Verify the orders, payment settings and a new backup. Earlier orders receive no retroactive reservation.
 
 ## Roll back
+
+To roll back from rc.5 to the previous local build on schema 0092, close access, pause writes and make and verify a backup. Run `./install.sh rollback --confirm` with the rc.5 installer. Check the running release and current data before reopening access. The Studio profile remains suspended. For a separate restore, use the installer that created the backup.
 
 To roll back from rc.4 to the previous local build on schema 0092, close access, pause writes and make and verify a backup. Run `./install.sh rollback --confirm` with the rc.4 installer. Verify the running release and current data before reopening access. The Studio profile remains suspended. For a separate restore, use the installer that created the backup.
 

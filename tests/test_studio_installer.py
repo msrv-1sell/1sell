@@ -88,7 +88,7 @@ class StudioInstaller(unittest.TestCase):
                 with self.subTest(path=path), self.assertRaises(package.Invalid):
                     package.unpack(archive(tmp, (path, kind)).read_bytes(), "1.0.0")
 
-    def test_exact_profile_and_four_plus_one(self):
+    def test_profile_retains_every_registered_store(self):
         with tempfile.TemporaryDirectory() as work:
             tmp = Path(work)
             creds = tmp / "private"
@@ -100,13 +100,21 @@ class StudioInstaller(unittest.TestCase):
             for name in (".next", "studio-pro"):
                 (runtime / name).mkdir(parents=True)
             opts = {"service_id": "fixture", "installation_id": "example", "origin": "https://peer.example.test",
-                    "stores": ["s1", "s2", "s3", "s4"]}
-            profile.settings(opts, "example")
-            for invalid in (opts | {"stores": [*opts["stores"], "s5"]}, opts | {"stores": ["s1", "s1"]},
+                    "stores": ["s1"]}
+            for invalid in (opts | {"stores": []}, opts | {"stores": ["s1", "s1"]}, opts | {"stores": ["s/1"]},
+                            opts | {"stores": ["s" * 129]}, opts | {"stores": [1]}, opts | {"stores": "s1"},
                             opts | {"origin": "https://peer.example.test/path"}, opts | {"installation_id": "other"}):
                 with self.assertRaises(package.Invalid):
                     profile.settings(invalid, "example")
             with patch.object(profile, "CORE_UID", creds.stat().st_uid):
+                for count in (1, 2, 3, 4, 5, 12, 40):
+                    with self.subTest(count=count):
+                        stores = [f"shop-{i:03d}".ljust(128, "x") for i in range(count)]
+                        registered = profile.settings(opts | {"stores": stores}, "example")
+                        services = profile.override(registered, creds, "1.0.0", runtime)["services"]
+                        for name in ("core", "worker"):
+                            self.assertEqual(json.loads(services[name]["environment"]["STUDIO_RELEASE_MTLS_REGISTERED_STORES"]),
+                                             stores)
                 subset = profile.override(opts, creds, "1.0.0", runtime)["services"]
                 for name in ("core", "worker"):
                     env = subset[name]["environment"]
@@ -138,6 +146,33 @@ class StudioInstaller(unittest.TestCase):
             link.unlink(); link.symlink_to("/external")
             with self.assertRaises(package.Invalid):
                 package.next_runtime(source, Path(work) / "unsafe")
+
+    def test_activation_checks_full_registration_larger_than_old_file_limit(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archive, identifier, build = "a" * 64, "b" * 16, "c" * 16
+            stores = [f"shop-{i:03d}".ljust(128, "x") for i in range(40)]
+            config = {"installation_id": "fixture", "service_id": "fixture", "origin": "https://peer.example.test",
+                      "stores": stores}
+            config_file = root / "config.json"
+            installer.write(config_file, config)
+            self.assertGreater(config_file.stat().st_size, 4096)
+            candidate = root / "builds" / archive / identifier
+            runtime = candidate / "runtime"
+            package.materialize(runtime, {".next/BUILD_ID": b"fixture", "studio-pro/dist/index.js": b"fixture"})
+            installer.write(candidate / "build.json", {"build_id": build, "archive": archive, "runtime": identifier,
+                                                       "version": "1.0.0", "inventory": package.runtime_digest(runtime)})
+            release = {"version": "v1.0.0"}
+            args = argparse.Namespace(config=config_file, archive_sha256=archive, runtime=identifier, credentials=root)
+            with (patch.object(installer, "studio_archive", return_value=(None, {"release": release, "publisher_id": "fixture"}, None)),
+                  patch.object(installer, "template_root", return_value=root / "template"),
+                  patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
+                  patch.object(profile, "override", return_value={}),
+                  patch.object(installer, "studio_switch") as switch,
+                  patch.object(installer, "compose") as compose):
+                compose.side_effect = lambda *a, **kw: self.assertEqual(json.load(kw["data"]), [release, "fixture", stores])
+                installer.studio_activate({"BUILD_ID": build}, root, args)
+                self.assertEqual(switch.call_args.args[2]["settings"], config)
 
     def test_suspension_recovers_after_interruption(self):
         with tempfile.TemporaryDirectory() as work, patch.object(installer, "HOME", Path(work)):

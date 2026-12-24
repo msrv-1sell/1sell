@@ -2,12 +2,10 @@ English · [Русский](studio-pro-package.ru.md) · [Install 1sell](install
 
 # Install a purchased Studio Pro package on your server
 
-Use the installer version that includes `./install.sh studio --help`. The
-released rc.3 installer has the [offline declarative template](storefront-templates.md)
-only. Update your existing installation in place with a verified compatible
-installer. Keep `.local` and review the [backup and recovery instructions](operations.md).
-The ordinary storefront works without Studio. A connector licence does not
-activate Studio Pro.
+Use installer 0.1.46-rc.5 for the registration procedure below. Update an
+existing installation in place, keep `.local` and review the
+[backup and recovery instructions](operations.md). The base store works
+without a purchase. Studio Pro requires its own purchase.
 
 ## Check the downloaded `.tgz`
 
@@ -104,12 +102,15 @@ alone, a copied UUID, or access to a different shop grants no right.
 
 Use a private `0400` or `0600` config file owned by the account running the
 installer. Its entire JSON object has `installation_id`, `service_id`,
-`origin` and `stores`. The last field is an array of one to four distinct IDs.
+`origin` and `stores`. Use the operator-issued configuration. The file may be
+up to 64 KiB, and `stores` is a nonempty array of unique, valid shop IDs.
 The origin is an HTTPS origin without a path, user info or query. Use only the
 origin approved by the operator. Restrict outbound access for the Studio
 profile to that service in your site firewall. The installer publishes no
-licence port. Core and its worker make the outbound mTLS calls. Beat schedules
-refresh every 30 seconds; the optional local witness stays on Core loopback.
+licence port. Core and its worker make the outbound mTLS calls. The network
+deadline is four seconds per call. Beat schedules refresh every 30 seconds and
+the worker processes larger lists in batches. The optional local witness stays
+on Core loopback.
 
 Place only the four files returned by the operator into the private directory
 `REPLY`: `publisher.pem`, `pins.json`, `ca.pem` and `client.pem`. Run
@@ -139,11 +140,28 @@ For each shop, start linking as its owner in the 1sell dashboard. In **Мои
 для лицензии** (Link an installation for the licence) and confirm using that
 shop's code. Return to the same 1sell session to finish linking. Start a new
 request if the code expired. Validate and publish the shop's design, then check
-a storefront page and cart in a separate browser. The basic installation exposes one public storefront
-host. The registered-shop list controls licence checks. Additional public hosts
-need a separately configured storefront route. A fifth shop requires a separate
-installation UUID, CSR, certificate and registration kit, even if the purchase
-covers all of your shops.
+a storefront page and cart in a separate browser. One purchase can cover the
+shops you own on the same registered installation. The standard installer
+publishes one storefront address. Each additional public hostname needs its own
+TLS and trusted routing to the intended shop. The registration list controls
+licence checks.
+
+## Extend an existing registration
+
+1. If you are on rc.4, back up and update to rc.5 using the [update procedure](operations.md#update).
+   Keep `.local` and rebuild the Studio runtime on the active installer.
+2. Ask `support@gitsell.ru` for a replacement bundle using the same purchase,
+   installation UUID and CSR. Supply the complete desired list of shops.
+   The operator issues `config.json` and `provision/` for the replacement verifier.
+   Keep your existing private keys and use the approved list from the new bundle.
+3. Coordinate the switch with the operator and run `./install.sh studio suspend`.
+   The base storefront serves customers during the switch. Stage the new bundle
+   with `./install.sh studio provision --reply "$NEXT_REPLY" --stage`, where
+   `NEXT_REPLY` is the absolute path to the replacement `provision/`.
+   Stop if staging fails. Use its returned credentials directory and the
+   replacement `config.json` in the `studio activate` command above.
+4. Link each shop to the same purchase again as its current owner. Once its
+   new entitlement is verified, explicitly publish the saved design again.
 
 ## Rotate the client certificate or CA
 

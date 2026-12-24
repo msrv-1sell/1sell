@@ -34,7 +34,7 @@ CASES = (
 
 def prepare(directory):
     subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,DNS:extra-shop.example.test",
                     "-keyout", directory / "server.key", "-out", directory / "server.crt"],
                    capture_output=True, check=True)
     config = (ROOT / "deploy/nginx.conf").read_text()
@@ -118,6 +118,18 @@ def check(directory):
                         if response.status != 204:
                             raise SystemExit(f"FAIL NGINX_COOKIE_FILTER case={number} port={port} route={route}")
     print(f"PASS NGINX_COOKIE_FILTER {len(CASES) * 3}")
+    extra = "extra-shop.example.test"
+    for sni, host in (("localhost", extra), (extra, extra), (extra, "localhost")):
+        with socket.socket(socket.AF_UNIX) as raw:
+            raw.settimeout(3)
+            raw.connect(str(directory / "8443.sock"))
+            with tls.wrap_socket(raw, server_hostname=sni) as conn:
+                conn.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode("ascii"))
+                with HTTPResponse(conn) as response:
+                    response.begin()
+                    if response.status != 421:
+                        raise SystemExit("FAIL NGINX_UNCONFIGURED_STOREFRONT_HOST")
+    print("PASS NGINX_SINGLE_STOREFRONT_HOST 3")
 
 
 if __name__ == "__main__":

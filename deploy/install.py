@@ -60,10 +60,11 @@ RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9
 # rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
 RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
 RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842"
-# These two earlier 0.1.46 builds share checkout and schema 0092 with rc.3.
+# These earlier 0.1.46 builds share checkout and schema 0092.
 RC1_046_MANIFEST = "378515540e505cc5bccd34b6b3eae15362bd12402bdd0b95564cc9deeba15018"
 RC2_046_MANIFEST = "ed3977cd950afcbf203f43f1dca74d6fe45cd9bda999179944c828add45a51b1"
 RC3_046_MANIFEST = "7371b67aafe4b6591168aae5b51dbde05c5a602ca1d0427b08c065ab718bc351"
+RC4_046_MANIFEST = "92269125db696e0a7b713f0d92110cc66aed4f217fb4f54c74cd5178587fa945"
 LEGACY = "legacy-v1"
 
 
@@ -233,7 +234,7 @@ def release(cfg):
 
 
 def compatible_0092():
-    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, digest(LOCK)}
+    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, RC4_046_MANIFEST, digest(LOCK)}
 
 
 def check_manual_build(cfg):
@@ -411,7 +412,8 @@ def studio_activate(cfg, root, args):
     require(re.fullmatch(r"[0-9a-f]{16}", args.runtime), "Invalid Studio runtime ID.")
     _, pin, _ = studio_archive(root, args.archive_sha256)
     require(not (template_root() / "enabled").is_file(), "Suspend the offline template before enabling Studio Pro.")
-    config = studio_profile.settings(studio_package.json_object(studio_package.read(private(args.config), 4096)),
+    raw_config = studio_package.read(private(args.config), studio_profile.CONFIG_BYTES)
+    config = studio_profile.settings(studio_package.json_object(raw_config),
                                      installation_identity()["installation_id"])
     candidate = root / "builds" / args.archive_sha256 / args.runtime
     state = studio_package.json_object(private(candidate / "build.json").read_bytes())
@@ -426,7 +428,7 @@ def studio_activate(cfg, root, args):
         overlay_file = Path(work) / "studio.compose.json"
         write(overlay_file, override)
         with tempfile.TemporaryFile(dir=root) as input:
-            input.write(json.dumps([row, pin["publisher_id"]]).encode())
+            input.write(json.dumps([row, pin["publisher_id"], config["stores"]]).encode())
             input.seek(0)
             compose(cfg, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "core",
                     "-IB", "-c", studio_profile.CHECK, data=input, studio_candidate=overlay_file)

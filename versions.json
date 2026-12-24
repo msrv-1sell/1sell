@@ -1,10 +1,10 @@
 {
-  "release": "0.1.46-rc.4",
+  "release": "0.1.46-rc.5",
   "api": "0.1.46",
   "components": {
     "1sell-core": {
-      "commit": "0198e8887dfc4461eb4c1a70ab99e8e18e004295",
-      "sha256": "980c58752b35a5735c6117c57227c5a1e37e912c1e55973c803bcb013a7dc62d"
+      "commit": "56ed2ac1de45b6428e34087d68f2eecd5b5af648",
+      "sha256": "27ba7247439a4e3e0552d36b3e9bbb65801022ecb3e4e923c1c7bf584370320b"
     },
     "1sell-admin": {
       "commit": "1b8750ad65a61914b0415af7f101699bf0fb70db",

@@ -12,6 +12,7 @@ from studio_package import need
 
 SECRET_MOUNT = "/run/secrets/1sell-studio/"
 CORE_UID = 10001
+CONFIG_BYTES = 64 * 1024
 FILES = {
     "STUDIO_RELEASE_PUBLIC_KEY_FILE": "publisher.pem",
     "STUDIO_RELEASE_PINS_FILE": "pins.json",
@@ -29,9 +30,9 @@ def settings(value, identity):
          and value["installation_id"] == identity and isinstance(value["service_id"], str)
          and re.fullmatch(IDENTIFIER, value["service_id"]), "Invalid or different Studio installation.")
     stores = value["stores"]
-    need(type(stores) is list and 1 <= len(stores) <= 4
+    need(type(stores) is list and stores
          and all(isinstance(s, str) and re.fullmatch(IDENTIFIER, s) for s in stores)
-         and len(set(stores)) == len(stores), "Register one to four distinct Studio stores.")
+         and len(set(stores)) == len(stores), "Register a nonempty list of distinct Studio store IDs.")
     origin = value["origin"]
     need(isinstance(origin, str) and re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?/?", origin), "Invalid Studio mTLS origin.")
     parsed = urlsplit(origin)
@@ -106,15 +107,16 @@ from sqlalchemy import text
 from src.core.db import session_scope
 from src.core.services import studio_release as licenses, studio_release_onprem as delivery
 from src.core.services.seller_memberships import lock_active_shop
-expected, publisher = json.load(sys.stdin)
+expected, publisher, registered = json.load(sys.stdin)
 trust = licenses.trust_configuration()
 if (trust is None or trust.pins.publisher_id != publisher or trust.pin() is None
         or trust.pin().model_dump(mode="json") != expected or not delivery.registered_mode()):
     print("STUDIO_PROFILE_UNCONFIGURED", file=sys.stderr)
     raise SystemExit(4)
-shops = sorted(delivery.registered_stores())
-if not all(delivery.configured(trust, shop) is not None for shop in shops):
+stores = delivery.registered_stores()
+if not stores or stores != tuple(registered) or not all(delivery.configured(trust, shop) is not None for shop in stores):
     raise SystemExit(1)
+shops = sorted(stores)
 
 def scope(session, shop):
     session.execute(text("SELECT set_config('app.tenant_id', :shop, true)"), {"shop": shop})
