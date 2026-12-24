@@ -2,7 +2,8 @@ English · [Русский](studio-pro-package.ru.md) · [Install 1sell](install
 
 # Install a purchased Studio Pro package on your server
 
-Use installer 0.1.46-rc.5 for the registration procedure below. Update an
+Use installer 0.1.47-rc.1 or 0.1.46-rc.5 for this registration. Rebuild the
+profile for the installed release after changing versions. Update an
 existing installation in place, keep `.local` and review the
 [backup and recovery instructions](operations.md). The base store works
 without a purchase. Studio Pro requires its own purchase.

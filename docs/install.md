@@ -91,7 +91,7 @@ A fresh installation reserves stock for storefront orders. Before upgrading an e
 3. Place a new transfer order. The buyer sees the instructions in their order. Verify that packing is unavailable before confirmation. In the order details check the amount and currency. Use **Подтвердить поступление оплаты** (Confirm receipt of payment) to simulate receipt of the full amount. Check that the automatic cancellation deadline disappears. Packing deducts the stock once.
 4. If the seller disables confirmation before packing, they can record receipt later. An expired unpaid reservation prevents both packing and confirmation. Simulate all payments and refunds. There is no banking connection.
 
-Schema 0092 cannot roll back to rc.6. Read the [recovery procedure](operations.md#roll-back). For another clean trial, use a separate installation and retain the original data. Keep Core private. The [order entry points](operations.md#order-entry-points) have different authentication and reservation rules.
+A new installation uses schema 0093. To upgrade, start from 0.1.46-rc.5 on 0092. Application rollback keeps the database on 0093. Read the [recovery procedure](operations.md#roll-back). For another clean trial, use a separate installation and retain the original data. Keep Core private. The [order entry points](operations.md#order-entry-points) have different authentication and reservation rules.
 
 ## Paid connectors
 
