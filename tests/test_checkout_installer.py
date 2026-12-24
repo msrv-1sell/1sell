@@ -156,13 +156,18 @@ class TransitionTests(unittest.TestCase):
             (self.copy / name).touch()
         self.verify.return_value = dict(self.active)
 
-    def test_schema_upgrade_requires_exact_rc6_and_explicit_confirmation(self):
+    def test_schema_upgrade_requires_exact_rc5_and_explicit_confirmation(self):
         manifest = app.release(self.active) / "versions.json"
-        app.write(manifest, b"synthetic release rc.6")
+        app.write(manifest, b"synthetic release rc.5")
         self.sql.return_value = app.WITH_CHECKOUT
         with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
             app.deploy("update", self.active, confirm_schema=True)
-        with patch.object(app, "RC6_MANIFEST", app.digest(manifest)), patch.object(app, "migrate"):
+        self.active[app.SCHEMA] = app.PREVIOUS_SCHEMA
+        app.write(app.release(self.active) / "schema", app.PREVIOUS_SCHEMA.encode())
+        self.sql.return_value = app.PREVIOUS_SCHEMA
+        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+            app.deploy("update", self.active, confirm_schema=True)
+        with patch.object(app, "RC5_046_MANIFEST", app.digest(manifest)), patch.object(app, "migrate"):
             with self.assertRaisesRegex(app.Failure, "--confirm-schema-upgrade"):
                 app.deploy("update", self.active)
             self.snapshot.assert_not_called()
@@ -203,26 +208,27 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
         self.assertNotEqual(cfg["DATA_ID"], active["DATA_ID"])
 
-    def test_rc1_round_trip_requires_exact_manifest_schema_and_mode(self):
+    def test_only_exact_rc5_may_return_as_apps_on_current_schema(self):
         active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
-        prior = {**self.previous, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
+        prior = {**self.previous, app.SCHEMA: app.PREVIOUS_SCHEMA, app.CHECKOUT: app.MANUAL}
         self.sql.return_value = app.CURRENT_SCHEMA
         app.write(self.home / "previous.json", prior)
         for cfg in (active, prior):
             root = app.release(cfg)
-            app.write(root / "schema", app.CURRENT_SCHEMA.encode())
+            app.write(root / "schema", cfg[app.SCHEMA].encode())
             app.write(root / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
             app.write(root / "checkout.mode", app.MANUAL.encode())
             app.write(root / "checkout.key", os.urandom(32).hex().encode())
         manifest = app.release(prior) / "versions.json"
         app.write(manifest, b"synthetic 0092 rc.1")
-        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
-            app.deploy("update", prior)
-        with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
-            app.deploy("rollback", active)
-        with patch.object(app, "RC1_046_MANIFEST", app.digest(manifest)), patch.object(app, "migrate") as migrate:
-            with self.assertRaisesRegex(app.Failure, "Use update without"):
-                app.deploy("update", prior, confirm_schema=True)
+        with patch.object(app, "RC1_046_MANIFEST", app.digest(manifest)):
+            app.check_manual_build(prior)
+            with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+                app.deploy("update", prior)
+            with self.assertRaisesRegex(app.Failure, "reviewed rc.5"):
+                app.deploy("rollback", active)
+        app.write(manifest, b"synthetic 0092 rc.5")
+        with patch.object(app, "RC5_046_MANIFEST", app.digest(manifest)), patch.object(app, "migrate") as migrate:
             app.write(app.release(prior) / "checkout.mode", app.LEGACY.encode())
             with self.assertRaisesRegex(app.Failure, "checkout format"):
                 app.deploy("rollback", active)
@@ -230,16 +236,31 @@ class TransitionTests(unittest.TestCase):
             app.write(app.release(prior) / "checkout.mode", app.MANUAL.encode())
             restored = app.deploy("rollback", active)
             self.assertEqual(restored["BUILD_ID"], prior["BUILD_ID"])
+            self.assertEqual(restored[app.MIGRATOR], active["BUILD_ID"])
+            self.assertEqual(restored[app.SCHEMA], app.CURRENT_SCHEMA)
+            self.assertEqual(app.migration_build(restored)["BUILD_ID"], active["BUILD_ID"])
             self.assertNotEqual(restored["DATA_ID"], active["DATA_ID"])
             migrate.assert_called_once_with(restored, self.copy, downgrade_build=None)
+            resumed = app.deploy("rollback", restored)
+            self.assertEqual(resumed["BUILD_ID"], active["BUILD_ID"])
+            self.assertNotIn(app.MIGRATOR, resumed)
             upgraded = app.deploy("update", restored)
             self.assertEqual(upgraded[app.SCHEMA], app.CURRENT_SCHEMA)
+            self.assertNotIn(app.MIGRATOR, upgraded)
             self.assertNotEqual(restored["DATA_ID"], upgraded["DATA_ID"])
+            app.write(app.release(active) / "versions.json", b"altered")
+            with self.assertRaisesRegex(app.Failure, "migration build"):
+                app.check_manual_build(restored)
 
     def test_wrong_schema_in_dump_stops_before_alembic_and_restarts_original(self):
-        self.sql.side_effect = [app.WITH_CHECKOUT, app.WITH_EVIDENCE]
+        self.active[app.SCHEMA] = app.PREVIOUS_SCHEMA
+        app.write(app.STATE, self.active)
+        app.write(app.release(self.active) / "schema", app.PREVIOUS_SCHEMA.encode())
+        app.write(self.copy / "state.json", self.active)
+        self.verify.return_value = dict(self.active)
+        self.sql.side_effect = [app.PREVIOUS_SCHEMA, app.WITH_EVIDENCE]
         self.volumes.side_effect = [3, 0]
-        with patch.object(app, "RC6_MANIFEST", app.digest(app.LOCK)):
+        with patch.object(app, "RC5_046_MANIFEST", app.digest(app.LOCK)):
             with self.assertRaisesRegex(app.Failure, "Unexpected schema in restored copy"):
                 app.deploy("update", self.active, confirm_schema=True)
         self.start.assert_called_once_with(self.active)

@@ -12,16 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - release: 0.1.45-rc.6
-            previous: "333a33611651b40806d820c4fa1c1fab630b0796"
-          - release: 0.1.46-rc.1
-            previous: "0ad6dff329781acf435e87c43b69b4f82bca9b40"
-          - release: 0.1.46-rc.2
-            previous: "a7eb3ef49329fce003cda785a38af08eedb2e456"
-          - release: 0.1.46-rc.3
-            previous: "f62bb1f64cfdc13b307cb8d06366dd18d2268648"
-          - release: 0.1.46-rc.4
-            previous: "2a9fb21a4691aec6b9ff3d11315362e92f964765"
+          - release: 0.1.46-rc.5
+            previous: "cc1b744edbdcbe9db7607d66b2c37c39bce58fac"
     name: Upgrade from ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55

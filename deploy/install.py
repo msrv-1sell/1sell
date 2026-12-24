@@ -47,7 +47,11 @@ TEMPLATE_LIMIT = 16 * 1024
 BEFORE_EVIDENCE = "0084_seller_legal_receipts"
 WITH_EVIDENCE = "0085_paid_legal_evidence"
 WITH_CHECKOUT = "0086_on_prem_manual_payments"
-CURRENT_SCHEMA = "0092_studio_peer_denials"
+PREVIOUS_SCHEMA = "0092_studio_peer_denials"
+CURRENT_SCHEMA = "0093_yookassa_refund_receipts"
+MIGRATOR = "MIGRATOR_BUILD_ID"
+RC5_046_MANIFEST = "6936ab1a9ea360d002dfbf1feea820a88e612b34aaf0ea249c68459fc37872b7"
+CURRENT_MANIFEST = "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692"
 SCHEMA = "INSTALLER_SCHEMA"
 # Previous installers reject unknown state fields. Never drop this marker while
 # an installation needs the newer checkout checks, even on a legacy upgrade.
@@ -111,8 +115,15 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def sources():
-    lock = json.loads(LOCK.read_bytes())
+def verified_lock(raw, approved):
+    checksum = hashlib.sha256(raw).hexdigest()
+    require(checksum in approved, "Unrecognized release manifest.")
+    return checksum, json.loads(raw)
+
+
+def sources(lock=None):
+    if lock is None:
+        _, lock = verified_lock(LOCK.read_bytes(), {CURRENT_MANIFEST})
     require(set(lock["components"]) == set(COMPONENTS), "Unexpected source list.")
     cache = directory(HOME / "cache")
     result = {}
@@ -154,9 +165,12 @@ def unpack(archive, prefix, context):
 
 def validate(cfg):
     require(CHECKOUT not in cfg or cfg[CHECKOUT] in (LEGACY, *RESERVING), "Unknown checkout format.")
-    require(SCHEMA not in cfg or (cfg[SCHEMA] == CURRENT_SCHEMA and cfg.get(CHECKOUT) == MANUAL),
+    require(SCHEMA not in cfg or (cfg[SCHEMA] in (PREVIOUS_SCHEMA, CURRENT_SCHEMA) and cfg.get(CHECKOUT) == MANUAL),
             "Unknown installer schema or incompatible checkout mode.")
-    require(set(cfg) - {CHECKOUT, SCHEMA} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
+    require(MIGRATOR not in cfg or (cfg.get(SCHEMA) == CURRENT_SCHEMA
+            and re.fullmatch("[0-9a-f]{16}", cfg[MIGRATOR]) and cfg[MIGRATOR] != cfg["BUILD_ID"]),
+            "Unexpected migration build.")
+    require(set(cfg) - {CHECKOUT, SCHEMA, MIGRATOR} == set(KEYS) | {"BIND_ADDRESS", "PROJECT", "STORE_PORT", "SELLER_PORT", "TLS_MODE",
             "STORE_HOST", "SELLER_HOST", "BUILD_ID", "DATA_ID", "PROVIDER_KEY"}
             and cfg["TLS_MODE"] in ("local", "provided"), "Unexpected settings.")
 
@@ -234,15 +248,34 @@ def release(cfg):
 
 
 def compatible_0092():
-    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, RC4_046_MANIFEST, digest(LOCK)}
+    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, RC4_046_MANIFEST, RC5_046_MANIFEST}
+
+
+def migration_build(cfg):
+    # A rollback after 0093 keeps the database, migrator and recovery format
+    # at 0093. Only the application containers use the previous release.
+    if MIGRATOR not in cfg:
+        return cfg
+    newer = dict(cfg)
+    newer["BUILD_ID"] = newer.pop(MIGRATOR)
+    require(newer[SCHEMA] == CURRENT_SCHEMA
+            and digest(private(release(newer) / "versions.json")) == CURRENT_MANIFEST
+            and private(release(newer) / "schema").read_text() == CURRENT_SCHEMA,
+            "Missing compatible migration build.")
+    return newer
 
 
 def check_manual_build(cfg):
     mode = cfg.get(CHECKOUT)
     if mode in RESERVING:
         allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, RC6_MANIFEST, digest(LOCK)}
-        if SCHEMA in cfg:
+        if MIGRATOR in cfg:
+            migration_build(cfg)
+            allowed = {RC5_046_MANIFEST}
+        elif cfg.get(SCHEMA) == PREVIOUS_SCHEMA:
             allowed = compatible_0092()
+        elif SCHEMA in cfg:
+            allowed = {CURRENT_MANIFEST}
         require(digest(private(release(cfg) / "versions.json")) in allowed,
                 "Unrecognized manual checkout build. Use the matching installer.")
 
@@ -317,12 +350,29 @@ def studio_root():
     return HOME / "studio-pro"
 
 
-def studio_build_supported(cfg):
+def studio_release(cfg):
     folder = release(cfg)
-    lock = json.loads(private(folder / "versions.json").read_bytes())
+    check_manual_build(cfg)
+    checksum, lock = verified_lock(private(folder / "versions.json").read_bytes(),
+                                    {RC5_046_MANIFEST, CURRENT_MANIFEST})
     core = folder / "1sell-core/src/core/services/studio_release_onprem.py"
-    return (lock["components"]["1sell-storefront"]["commit"] == studio_package.HOST
-            and core.is_file() and 'credentials.owner_key("STUDIO_RELEASE_MTLS_OWNER_REF_KEY")' in core.read_text())
+    require(core.is_file() and not core.is_symlink() and digest(core) == studio_package.OWNER_CHECK_SHA256,
+            "The installed Core does not support this owner check.")
+    return checksum, lock
+
+
+def studio_build_supported(cfg):
+    try:
+        studio_release(cfg)
+        return True
+    except (Failure, OSError, TypeError, ValueError, KeyError):
+        return False
+
+
+def studio_build_matches(cfg, state):
+    checksum, _ = studio_release(cfg)
+    # Only an unmodified rc.5 selection predating this field is compatible.
+    return state.get("manifest_sha256", RC5_046_MANIFEST) == checksum
 
 
 def studio_state(root):
@@ -337,7 +387,7 @@ def studio_override(cfg):
     try:
         directory(root)
         state = studio_state(root)
-        if state is None or state["build_id"] != cfg["BUILD_ID"] or not studio_build_supported(cfg):
+        if state is None or state["build_id"] != cfg["BUILD_ID"] or not studio_build_matches(cfg, state):
             return None
         require(not (template_root() / "enabled").is_file(), "The offline template is already enabled.")
         require(re.fullmatch(studio_package.DIGEST, state["archive"]) and re.fullmatch(r"[0-9a-f]{16}", state["runtime"]),
@@ -346,6 +396,9 @@ def studio_override(cfg):
         version = state["version"]
         require(re.fullmatch(studio_package.VERSION, version), "Invalid Studio version.")
         runtime = root / "builds" / state["archive"] / state["runtime"] / "runtime"
+        saved = studio_package.json_object(private(runtime.parent / "build.json").read_bytes())
+        require(saved == {key: value for key, value in state.items() if key not in ("settings", "credentials")},
+                "Studio activation and build records differ.")
         require(state["inventory"] == studio_package.runtime_digest(runtime), "Studio runtime checksum mismatch.")
         override = studio_profile.override(config, Path(state["credentials"]), version, runtime)
         path = release(cfg) / "studio.compose.json"
@@ -389,18 +442,21 @@ def studio_import(root, args):
 
 
 def studio_build(cfg, root, args):
+    manifest, lock = studio_release(cfg)
     package, pin, raw = studio_archive(root, args.archive_sha256)
     version = pin["release"]["version"].removeprefix("v")
     parent = directory(directory(root / "builds") / args.archive_sha256)
     identifier = secrets.token_hex(8)
     with tempfile.TemporaryDirectory(dir=root) as work:
         app = directory(Path(work) / "storefront")
-        archive, prefix = sources()["1sell-storefront"]
-        require(prefix == "1sell-storefront-" + studio_package.HOST, "Studio requires the pinned storefront source.")
+        archive, prefix = sources(lock)["1sell-storefront"]
+        require(prefix == "1sell-storefront-" + lock["components"]["1sell-storefront"]["commit"], "Studio requires the pinned storefront source.")
         unpack(archive, prefix, app)
         ready = directory(Path(work) / "ready")
         studio_package.build(ready, app, args.dependencies, raw, version, package / "edit" if args.local_edits else None)
+        require(studio_release(cfg)[0] == manifest, "Changed Studio release manifest.")
         write(ready / "build.json", {"build_id": cfg["BUILD_ID"], "archive": args.archive_sha256,
+                                    "manifest_sha256": manifest,
                                     "runtime": identifier, "version": version, "edited": args.local_edits,
                                     "inventory": studio_package.runtime_digest(ready / "runtime")})
         ready.rename(parent / identifier)
@@ -418,7 +474,7 @@ def studio_activate(cfg, root, args):
     candidate = root / "builds" / args.archive_sha256 / args.runtime
     state = studio_package.json_object(private(candidate / "build.json").read_bytes())
     row = pin["release"]
-    require(state["build_id"] == cfg["BUILD_ID"] and state["archive"] == args.archive_sha256
+    require(studio_build_matches(cfg, state) and state["build_id"] == cfg["BUILD_ID"] and state["archive"] == args.archive_sha256
             and state["runtime"] == args.runtime and state["version"] == row["version"].removeprefix("v"),
             "Build Studio for this installation and release first.")
     require(state["inventory"] == studio_package.runtime_digest(candidate / "runtime"), "Studio runtime checksum mismatch.")
@@ -858,12 +914,14 @@ def prepare(cfg, build=True):
     write(target / "checkout.mode", cfg[CHECKOUT].encode())
     if cfg[CHECKOUT] == MANUAL:
         write(target / "checkout.key", secrets.token_hex(32).encode())
-    for name in ("compose.yaml", "versions.json"):
-        write(target / name, (ROOT / name).read_bytes())
+    raw = LOCK.read_bytes()
+    _, lock = verified_lock(raw, {CURRENT_MANIFEST})
+    write(target / "versions.json", raw)
+    write(target / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
     nginx = (ROOT / "deploy/nginx.conf").read_text()
     nginx = nginx.replace("__STORE_HOST__", cfg["STORE_HOST"]).replace("__SELLER_HOST__", cfg["SELLER_HOST"])
     write(target / "nginx.conf", nginx.encode())
-    for name, (archive, prefix) in sources().items():
+    for name, (archive, prefix) in sources(lock).items():
         context = directory(target / name)
         unpack(archive, prefix, context)
         if name == "1sell-core":
@@ -962,6 +1020,12 @@ def require_empty_checkout(cfg):
 
 
 def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
+    if copy and SCHEMA in cfg:
+        source = verify(copy)
+        expected = source.get(SCHEMA)
+        manifests = {PREVIOUS_SCHEMA: RC5_046_MANIFEST, CURRENT_SCHEMA: CURRENT_MANIFEST}
+        require(expected in manifests and digest(private(copy / "versions.json")) == manifests[expected],
+                "Unsupported source manifest for migration.")
     info("Starting PostgreSQL and creating separate database roles.")
     require(volumes(cfg) == 0, "Expected fresh data volumes.")
     compose(cfg, "up", "-d", "--wait", "--wait-timeout", "120", "postgres")
@@ -980,8 +1044,7 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
     if copy and SCHEMA in cfg:
         # A restore or upgrade must start from the same revision we inspected
         # before stopping writers. Never migrate an unexpected dump.
-        source = validate(json.loads(private(copy / "state.json").read_bytes()))
-        require(schema(cfg) == source.get(SCHEMA, WITH_CHECKOUT), "Unexpected schema in restored copy.")
+        require(schema(cfg) == expected, "Unexpected schema in restored copy.")
     if check_checkout:
         require(copy, "Missing checkout rollback copy.")
         require_empty_checkout(cfg)
@@ -1003,13 +1066,22 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
         compose(newer, "run", "--rm", "--no-deps", "-T", "migrate", "alembic", "downgrade", target)
         require(schema(cfg) == target, "Rollback did not restore the expected schema.")
     info("Applying Core migrations.")
-    compose(cfg, "run", "--rm", "--no-deps", "-T", "migrate")
+    migrator = migration_build(cfg)
+    compose(migrator, "run", "--rm", "--no-deps", "-T", "migrate")
     version = schema(cfg)
     require(version and (CHECKOUT not in cfg or version == cfg.get(SCHEMA, WITH_CHECKOUT)),
             "Migration did not set the expected schema revision.")
     if downgrade_build:
         require(version == target, "Previous build requires a different schema.")
-    write(release(cfg) / "schema", version.encode())
+    if version == CURRENT_SCHEMA:
+        require(sql(cfg, """SELECT NOT has_sequence_privilege(
+            'onesell_runtime', 'saas_connector_owner_revision_seq', 'USAGE,UPDATE')
+            AND has_table_privilege('onesell_runtime', 'yookassa_refund_receipts', 'SELECT')
+            AND has_table_privilege('onesell_runtime', 'yookassa_refund_receipts', 'INSERT')
+            AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+                 WHERE oid='public.yookassa_refund_receipts'::regclass)""") == "t",
+                "Unsafe restored application privileges.")
+    write(release(migrator) / "schema", version.encode())
     if not copy:
         info("Creating the first shop owner.")
         with private(OWNER).open("rb") as src:
@@ -1064,8 +1136,13 @@ def verify(copy):
             if volume == "redis":
                 require(any(m.name.endswith(".manifest") for m in members), "Missing Redis AOF manifest.")
     source = validate(json.loads((copy / "state.json").read_bytes()))
-    if (copy / "versions.json").read_bytes() == LOCK.read_bytes():
-        require(SCHEMA in source, "The backup is missing the current schema marker.")
+    checksum = digest(copy / "versions.json")
+    if checksum == CURRENT_MANIFEST or source.get(SCHEMA) == CURRENT_SCHEMA:
+        require(source.get(SCHEMA) == CURRENT_SCHEMA and checksum == CURRENT_MANIFEST,
+                "The backup is missing the current schema marker.")
+    elif checksum in compatible_0092() or SCHEMA in source:
+        require(source.get(SCHEMA) == PREVIOUS_SCHEMA and checksum in compatible_0092(),
+                "The backup does not match schema 0092.")
     info("Backup file set and SHA-256 checksums verified.")
     return source
 
@@ -1081,7 +1158,7 @@ def snapshot(cfg):
     compose(cfg, "stop", "redis")
     for name, path in (("owner.json", OWNER), ("state.json", STATE),
                        ("server.crt", TLS / "server.crt"), ("server.key", TLS / "server.key"),
-                       ("versions.json", release(cfg) / "versions.json")):
+                       ("versions.json", release(migration_build(cfg)) / "versions.json")):
         write(target / name, private(path).read_bytes())
     with (target / "database.dump").open("xb") as out:
         database(cfg, ["pg_dump", "--format=custom", "-U", "postgres", "onesell"], out=out)
@@ -1139,21 +1216,22 @@ def copy_settings(copy, replacement=None):
 
 def check_update_source(old, confirmed):
     root = release(old)
-    crossing = SCHEMA not in old
-    expected = WITH_CHECKOUT if crossing else CURRENT_SCHEMA
-    allowed = {RC6_MANIFEST} if crossing else compatible_0092()
-    require(old.get(CHECKOUT) == MANUAL
-            and digest(private(root / "versions.json")) in allowed
-            and private(root / "schema").read_text() == expected and schema(old) == expected,
-                "Unsupported update source. Use the exact 0.1.45-rc.6, 0.1.46-rc.1–rc.3 or current manual-v2 build.")
+    expected = old.get(SCHEMA)
+    crossing = expected == PREVIOUS_SCHEMA
+    application = PREVIOUS_SCHEMA if MIGRATOR in old else expected
+    allowed = RC5_046_MANIFEST if application == PREVIOUS_SCHEMA else CURRENT_MANIFEST
+    require(old.get(CHECKOUT) == MANUAL and expected in (PREVIOUS_SCHEMA, CURRENT_SCHEMA)
+            and digest(private(root / "versions.json")) == allowed
+            and private(root / "schema").read_text() == application and schema(old) == expected,
+            "Unsupported update source. Upgrade older installations to the exact 0.1.46-rc.5 first.")
+    migration_build(old)
     if crossing:
-        info("WARNING: Schema 0092 cannot roll back to 0086. Stop external traffic and retain a verified "
-             "pre-upgrade backup. Recover rc.6 only in isolation. Never run both copies for customers.")
-        info("Внимание! Откат с 0092 на 0086 невозможен. Закройте доступ покупателей. Сохраните проверенную "
-             "копию до перехода. Восстанавливайте rc.6 отдельно. Не обслуживайте заказы в двух копиях.")
+        info("WARNING: Schema 0093 cannot return to 0092. Retain the pre-upgrade backup. "
+             "Roll back only the applications. Recover the previous schema separately.")
+        info("Переход на схему 0093 необратим. Сохраните резервную копию. Вернуть можно только приложения.")
         require(confirmed, "After reviewing docs/operations.md, use update --confirm-schema-upgrade.")
     else:
-        require(not confirmed, "Use update without --confirm-schema-upgrade on schema 0092.")
+        require(not confirmed, "Use update without --confirm-schema-upgrade on schema 0093.")
 
 
 def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, allow_unfiltered=False):
@@ -1170,7 +1248,7 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
             configure_tls(cfg, replacement)
         else:
             tls_context(cfg, copy)
-        require((copy / "versions.json").read_bytes() == LOCK.read_bytes(),
+        require(digest(copy / "versions.json") == digest(LOCK),
                 "Restore from the matching installer release first.")
         require(not old or cfg["PROJECT"] == old["PROJECT"], "Different backup project.")
         if SCHEMA in cfg or (old and SCHEMA in old):
@@ -1221,11 +1299,27 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
         cfg["BUILD_ID"] = prior["BUILD_ID"]
         target = private(release(cfg) / "schema").read_text()
         current = schema(old)
-        require(current and current == private(release(old) / "schema").read_text(),
+        require(current and current == private(release(migration_build(old)) / "schema").read_text(),
                 "Active schema does not match the installed build.")
-        if SCHEMA in old or SCHEMA in prior or CURRENT_SCHEMA in (current, target):
-            require(old.get(SCHEMA) == prior.get(SCHEMA) == current == target == CURRENT_SCHEMA,
-                    "Cannot roll back schema 0092. Recover from the pre-upgrade backup in isolation.")
+        if SCHEMA in old or SCHEMA in prior or current in (PREVIOUS_SCHEMA, CURRENT_SCHEMA):
+            require(old.get(SCHEMA) == current == CURRENT_SCHEMA
+                    and prior.get(SCHEMA) in (PREVIOUS_SCHEMA, CURRENT_SCHEMA)
+                    and old.get(CHECKOUT) == prior.get(CHECKOUT) == MANUAL,
+                    "Cannot roll back schema 0092 or 0093. Use a matching installer.")
+            check_manual_build(old)
+            cfg.pop(MIGRATOR, None)
+            if target == PREVIOUS_SCHEMA:
+                require(MIGRATOR not in old and (prior[SCHEMA] == PREVIOUS_SCHEMA
+                        or prior.get(MIGRATOR) == old["BUILD_ID"])
+                        and digest(private(release(cfg) / "versions.json")) == RC5_046_MANIFEST,
+                        "Only the reviewed rc.5 applications can run on schema 0093.")
+                cfg[MIGRATOR] = old["BUILD_ID"]
+                docker("image", "inspect", f"{cfg['PROJECT']}-core:{cfg[MIGRATOR]}")
+                target = CURRENT_SCHEMA
+                info("Returning to rc.5 applications. Database and backups remain on schema 0093.")
+            else:
+                require(prior[SCHEMA] == target == CURRENT_SCHEMA and MIGRATOR not in prior,
+                        "Cannot roll back schema 0092 or 0093.")
         require((CHECKOUT in old) == (current in (WITH_CHECKOUT, CURRENT_SCHEMA))
                 and (CHECKOUT in cfg) == (target in (WITH_CHECKOUT, CURRENT_SCHEMA)),
                 "The installed checkout format does not match the schema.")
@@ -1252,6 +1346,7 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
         for component in ("core", "storefront", "seller"):
             docker("image", "inspect", f"{cfg['PROJECT']}-{component}:{cfg['BUILD_ID']}")
     else:
+        cfg.pop(MIGRATOR, None)
         cfg["BUILD_ID"] = secrets.token_hex(8)
         prepare(cfg)
         if not old and not copy:
@@ -1380,7 +1475,7 @@ def main():
         sub.add_parser(mode)
     update = sub.add_parser("update", allow_abbrev=False)
     update.add_argument("--confirm-schema-upgrade", action="store_true",
-                        help="Confirm the one-way move from 0.1.45-rc.6 to schema 0092.")
+                        help="Confirm the one-way move from 0.1.46-rc.5 to schema 0093.")
     sub.add_parser("identity", help="Show the persistent local installation UUID")
     for mode in ("restore", "rollback"):
         command = sub.add_parser(mode)
@@ -1470,7 +1565,7 @@ def main():
             return renew(cfg)
         if action == "install" and cfg:
             require(volumes(cfg) == 3, "Missing data. Restore a verified backup before continuing.")
-            require((release(cfg) / "versions.json").read_bytes() == LOCK.read_bytes(),
+            require(digest(private(release(migration_build(cfg)) / "versions.json")) == digest(LOCK) == CURRENT_MANIFEST,
                     "Release changed. Use ./install.sh update.")
             start(cfg, refresh=False)
         else:

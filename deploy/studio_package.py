@@ -17,7 +17,7 @@ import tempfile
 
 LIMIT = 32 * 1024**2
 NAME = "@1sell/studio-pro"
-HOST = "8c45fcf87518489bb124fc046b9ec15156800048"
+OWNER_CHECK_SHA256 = "2e38aa6aa7b3c3275e8feb438574f7409421bb5660ac619b20a166c7c29dd611"
 DIGEST = r"[0-9a-f]{64}"
 VERSION = r"v?(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}"
 FIELDS = {"release_id", "asset_id", "version", "name", "size", "published_at", "asset_created_at", "commit_sha", "sha256"}

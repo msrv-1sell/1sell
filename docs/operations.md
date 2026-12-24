@@ -61,6 +61,12 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 
 ## Update
 
+**0.1.47-rc.1 uses schema 0093.** A fresh installation starts on 0093. For an existing installation, first reach the exact 0.1.46-rc.5 release on 0092 using its own installer. The earlier instructions below apply only to their named releases.
+
+1. Pause writes, block customer access and keep external integrations disabled. Use rc.5 to [make and verify a backup](#back-up). Keep the original installer, images and volumes. Separately protect the installation identity, local registration, keys and appearance files.
+2. Keep `.local` in place. Replace the installer files with the verified 0.1.47-rc.1 files. Run `./install.sh verify-sources`. This is a one-way database change. Run `./install.sh update --confirm-schema-upgrade` once. The installer checks the source, creates a backup and migrates a restored copy on new volumes. Later updates on 0093 use `./install.sh update`.
+3. Check identity, owner login, orders, stock, payment settings, media and appearance before reopening a single instance. An optional Studio profile stays suspended until a matching build and explicit activation. The original registration remains local.
+
 **From 0.1.46-rc.1 through rc.4 to rc.5**, schema 0092 stays in place. Close customer access and pause writes. Use the existing installer to [make and verify a backup](#back-up), retain it and keep `.local`. Replace the installer files with the verified rc.5 files, run `./install.sh verify-sources` and then `./install.sh update`. Check sign-in, orders, stock, payment settings and media before reopening one instance. The optional profile stays suspended until you rebuild and explicitly activate it with an approved registration. [Studio Pro package guide](studio-pro-package.md)
 
 **From 0.1.46-rc.1, rc.2 or rc.3 to rc.4**, schema 0092 stays in place. Block customer access and pause all writes. [Make and verify a backup](#back-up) with the current installer and keep that installer. Separately protect the [installation identity and entitlement ledger](storefront-templates.md#recovery). Replace the installer files with the verified rc.4 files and preserve `.local`. Run `./install.sh verify-sources` and `./install.sh update`. Check sign-in, orders, stock, payment settings and media before reopening one instance. The optional Studio profile stays suspended until you rebuild and explicitly activate it with the current registration. [Studio Pro package guide](studio-pro-package.md)
@@ -92,6 +98,8 @@ Before upgrading, pause external writes and identify any clients calling Core di
 Fresh installations already reserve stock. If rc.6 still uses legacy checkout without reservations, first reconcile outstanding orders and stock and follow the [rc.6 transition instructions using rc.6](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.6/docs/operations.md#enable-reservations-in-an-existing-shop). Verify the orders, payment settings and a new backup. Earlier orders receive no retroactive reservation.
 
 ## Roll back
+
+**On 0093**, pause writes, close access and verify a new backup. Keep the 0.1.47-rc.1 installer and its migration image. With the previous rc.5 images still available, `./install.sh rollback --confirm` returns the applications to rc.5 on a fresh copy of the current data. Schema 0093 and its refund history remain in place. Backups made here require the 0.1.47-rc.1 installer. Check the running versions, identity, login, orders, refunds, stock and appearance. To return to the newer applications, repeat the backup and rollback procedure before any other update. Restore the original 0092 backup only in a separate empty project with rc.5. That backup predates all later writes.
 
 To roll back from rc.5 to the previous local build on schema 0092, close access, pause writes and make and verify a backup. Run `./install.sh rollback --confirm` with the rc.5 installer. Check the running release and current data before reopening access. The Studio profile remains suspended. For a separate restore, use the installer that created the backup.
 

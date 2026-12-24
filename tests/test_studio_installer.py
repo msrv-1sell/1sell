@@ -164,13 +164,19 @@ class StudioInstaller(unittest.TestCase):
                                                        "version": "1.0.0", "inventory": package.runtime_digest(runtime)})
             release = {"version": "v1.0.0"}
             args = argparse.Namespace(config=config_file, archive_sha256=archive, runtime=identifier, credentials=root)
-            with (patch.object(installer, "studio_archive", return_value=(None, {"release": release, "publisher_id": "fixture"}, None)),
+            with (patch.object(installer, "studio_release", return_value=(installer.RC5_046_MANIFEST, {})),
+                  patch.object(installer, "studio_archive", return_value=(None, {"release": release, "publisher_id": "fixture"}, None)),
                   patch.object(installer, "template_root", return_value=root / "template"),
                   patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
                   patch.object(profile, "override", return_value={}),
                   patch.object(installer, "studio_switch") as switch,
                   patch.object(installer, "compose") as compose):
                 compose.side_effect = lambda *a, **kw: self.assertEqual(json.load(kw["data"]), [release, "fixture", stores])
+                with patch.object(installer, "studio_release", return_value=(installer.CURRENT_MANIFEST, {})):
+                    with self.assertRaisesRegex(installer.Failure, "Build Studio"):
+                        installer.studio_activate({"BUILD_ID": build}, root, args)
+                    compose.assert_not_called()
+                    switch.assert_not_called()
                 installer.studio_activate({"BUILD_ID": build}, root, args)
                 self.assertEqual(switch.call_args.args[2]["settings"], config)
 
@@ -213,14 +219,77 @@ class StudioInstaller(unittest.TestCase):
             data = {"build_id": build, "archive": archive, "runtime": identifier, "version": "1.0.0",
                     "inventory": package.runtime_digest(runtime), "settings": {}, "credentials": "/unused"}
             installer.write(root / "active.json", data)
-            with (patch.object(installer, "studio_build_supported", return_value=True),
+            build_state = {k: v for k, v in data.items() if k not in ("settings", "credentials")}
+            installer.write(runtime.parent / "build.json", build_state)
+            with (patch.object(installer, "studio_release", return_value=(installer.RC5_046_MANIFEST, {})),
                   patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
                   patch.object(profile, "settings", return_value={}),
                   patch.object(profile, "override", return_value={"services": {}}) as overlay):
                 self.assertIsNotNone(installer.studio_override(cfg))
+                with patch.object(installer, "studio_release", return_value=(installer.CURRENT_MANIFEST, {})):
+                    self.assertIsNone(installer.studio_override(cfg))
+                    installer.write(root / "active.json", {**data, "manifest_sha256": installer.CURRENT_MANIFEST})
+                    self.assertIsNone(installer.studio_override(cfg))
+                    installer.write(root / "active.json", data)
                 (runtime / ".next/static/common.js").write_bytes(b"changed")
                 self.assertIsNone(installer.studio_override(cfg))
                 overlay.assert_called_once()
+
+    def test_same_installed_manifest_drives_preflight_build_and_activation(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(installer, "HOME", Path(work)):
+            root = installer.directory(installer.studio_root())
+            for older in (False, True):
+                cfg = {"BUILD_ID": ("3" if older else "4") * 16, installer.CHECKOUT: installer.MANUAL,
+                       installer.SCHEMA: installer.PREVIOUS_SCHEMA if older else installer.CURRENT_SCHEMA}
+                folder = installer.release(cfg)
+                core = folder / "1sell-core/src/core/services/studio_release_onprem.py"
+                core.parent.mkdir(parents=True)
+                installer.write(core, b"synthetic owner module")
+                lock = folder / "versions.json"
+                if older:
+                    previous = json.loads(installer.LOCK.read_bytes())
+                    previous["components"]["1sell-storefront"]["commit"] = "1" * 40
+                    installer.write(lock, previous)
+                else:
+                    installer.write(lock, installer.LOCK.read_bytes())
+                checksum = installer.digest(lock)
+                old_pin = checksum if older else installer.RC5_046_MANIFEST
+                with (patch.object(installer, "RC5_046_MANIFEST", old_pin),
+                      patch.object(package, "OWNER_CHECK_SHA256", installer.digest(core))):
+                    self.assertTrue(installer.studio_build_supported(cfg))
+                    self.assertEqual(installer.studio_build_matches(cfg, {}), older)
+                    self.assertTrue(installer.studio_build_matches(cfg, {"manifest_sha256": checksum}))
+                    self.assertFalse(installer.studio_build_matches(cfg, {"manifest_sha256": "0"*64}))
+                    archive_id = "a"*64
+                    args = argparse.Namespace(archive_sha256=archive_id, dependencies=root, local_edits=False)
+                    row = {"release": {"version": "1.0.0"}}
+                    inputs = json.loads(lock.read_bytes())
+                    host = inputs["components"]["1sell-storefront"]["commit"]
+                    sources = {"1sell-storefront": (root, "1sell-storefront-" + host)}
+                    with (patch.object(installer, "studio_archive", return_value=(root, row, {})),
+                          patch.object(installer, "sources", return_value=sources) as fetch,
+                          patch.object(installer, "unpack"), patch.object(package, "build"),
+                          patch.object(package, "runtime_digest", return_value="b"*64)):
+                        installer.studio_build(cfg, root, args)
+                        fetch.assert_called_once_with(inputs)
+                        files = (root / "builds" / archive_id).glob("*/build.json")
+                        saved, = [v for file in files if (v := json.loads(file.read_bytes()))["build_id"] == cfg["BUILD_ID"]]
+                        self.assertEqual(saved["manifest_sha256"], checksum)
+                        sources["1sell-storefront"] = (root, "1sell-storefront-" + "0"*40)
+                        with self.assertRaisesRegex(installer.Failure, "pinned storefront"):
+                            installer.studio_build(cfg, root, args)
+                    inputs["components"]["1sell-admin"]["sha256"] = "0"*64
+                    installer.write(lock, inputs)
+                    self.assertFalse(installer.studio_build_supported(cfg))
+                    with self.assertRaises(installer.Failure):
+                        installer.studio_build_matches(cfg, saved)
+
+    def test_edited_current_release_rejected_before_fetch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(installer, "LOCK", Path(tmp) / "versions.json"):
+            installer.LOCK.write_bytes((ROOT / "versions.json").read_bytes() + b" ")
+            with patch.object(installer.urllib.request, "urlopen") as fetch, self.assertRaises(installer.Failure):
+                installer.sources()
+            fetch.assert_not_called()
 
     def test_paid_artifacts_must_be_deferred_javascript(self):
         with tempfile.TemporaryDirectory() as work:

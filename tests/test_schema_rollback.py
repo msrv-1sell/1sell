@@ -118,6 +118,33 @@ class SchemaTests(unittest.TestCase):
         self.snapshot.assert_not_called()
         self.migrate.assert_called_once()
 
+    def test_migration_rechecks_backup_and_source_manifest_before_starting_postgres(self):
+        target = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
+        self.volumes.return_value = 0
+        self.verify.side_effect = app.Failure("Backup checksum mismatch")
+        with self.assertRaisesRegex(app.Failure, "checksum"):
+            self.run_migrations(target, self.copy)
+        self.verify.side_effect = None
+        self.verify.return_value = {**target, app.SCHEMA: app.PREVIOUS_SCHEMA}
+        (self.copy / "versions.json").chmod(0o600)
+        with self.assertRaisesRegex(app.Failure, "Unsupported source manifest"):
+            self.run_migrations(target, self.copy)
+        self.compose.assert_not_called()
+
+    def test_unsafe_privileges_on_restored_0093_block_activation(self):
+        target = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
+        self.volumes.return_value = 0
+        self.verify.return_value = target
+        (self.copy / "versions.json").chmod(0o600)
+        for name in ("database.dump", "media.tar", "redis.tar"):
+            (self.copy / name).touch()
+        self.sql.side_effect = [app.CURRENT_SCHEMA, app.CURRENT_SCHEMA, "f"]
+        with patch.object(app, "database"), patch.object(app, "archive_command"):
+            with self.assertRaisesRegex(app.Failure, "Unsafe restored application privileges"):
+                self.run_migrations(target, self.copy)
+        self.assertEqual((app.release(target) / "schema").read_text(), NEW)
+        self.start.assert_not_called()
+
     def test_missing_expected_volumes_cannot_hide_a_live_project(self):
         self.volumes.return_value = 0
         self.empty_project.side_effect = app.Failure("project in use")

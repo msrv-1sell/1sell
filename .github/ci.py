@@ -1,6 +1,7 @@
 """Private, disposable installation checks for GitHub-hosted runners."""
 
 from http.client import HTTPSConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import uuid
 
 INSTALL = "./install.sh"
 SMOKE = (sys.executable, "-IB", "tests/smoke.py")
@@ -193,6 +195,15 @@ def declarations():
           "CLIENT_DECLARATION_EXACT")
 
 
+def identity():
+    response = json.loads(run("IDENTITY", INSTALL, "identity"))
+    value = response["installation_id"]
+    identifier = uuid.UUID(value)
+    check(set(response) == {"installation_id"} and identifier.version == 4 and str(identifier) == value,
+          "CANONICAL_INSTALLATION_UUID")
+    return value
+
+
 def install():
     check(not Path(".local").exists(), "EMPTY_INSTALLATION")
     run("CONFIG", INSTALL, "check-config")
@@ -202,6 +213,7 @@ def install():
     key = checkout_mode(True)
     schema_check(True)
     original = owner()
+    original_identity = identity()
     studio_registration()
     flow = os.environ.get("CHECKOUT_FLOW")
     check(flow in {"direct", "retry"}, "CHECKOUT_FLOW")
@@ -210,7 +222,7 @@ def install():
     filtered_checkout()
     run("REPEAT_INSTALL", INSTALL)
     check(checkout_mode(True) == key, "REPEAT_KEEPS_KEY")
-    check(owner() == original, "SAME_PASSWORD")
+    check(owner() == original and identity() == original_identity, "SAME_PASSWORD_AND_IDENTITY")
     run("ORDER_AFTER_REPEAT", *SMOKE, "--verify")
     run("ROTATE_PASSWORD", INSTALL, "rotate-password")
     check(owner() != original, "NEW_PASSWORD")
@@ -343,6 +355,7 @@ def entitlements():
 
 def restore():
     password = owner()
+    original_identity = identity()
     report = Path(".local/ci-storefront-template.json")
     copy = Path(json.loads(report.read_bytes())["copy"]) if report.is_file() else Path(
         run("BACKUP", INSTALL, "backup").decode().strip())
@@ -363,7 +376,7 @@ def restore():
     run("RESTORE", INSTALL, "restore", copy, "--confirm")
     check(checkout_mode(True) != key, "RECOVERY_REGENERATED_KEY")
     schema_check(True)
-    check(owner() == password, "RESTORED_PASSWORD")
+    check(owner() == password and identity() == original_identity, "RESTORED_PASSWORD_AND_IDENTITY")
     media("RESTORED_MEDIA")
     run("RESTORED_ORDER", *SMOKE, "--verify", "--browser")
     if report.is_file():
@@ -436,9 +449,9 @@ def manual_records():
 
 def schema_check(upgraded):
     state = json.loads(Path(".local/state.json").read_bytes())
-    version = "0092_studio_peer_denials" if upgraded else "0086_on_prem_manual_payments"
-    marker = Path(".local/releases") / state["BUILD_ID"] / "schema"
-    check(marker.read_text() == version and state.get("INSTALLER_SCHEMA") == (version if upgraded else None),
+    version = "0093_yookassa_refund_receipts" if upgraded else "0092_studio_peer_denials"
+    marker = Path(".local/releases") / state.get("MIGRATOR_BUILD_ID", state["BUILD_ID"]) / "schema"
+    check(marker.read_text() == version and state.get("INSTALLER_SCHEMA") == version,
           "SCHEMA_MARKER")
     args = [INSTALL, "compose", "exec", "-T", "postgres", "psql", "-XqAt",
             "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c"]
@@ -460,6 +473,29 @@ def schema_check(upgraded):
     """)
 
 
+def refund_fixture(*, write=False):
+    # Synthetic local rows exercise the history that an application rollback
+    # must preserve. No provider or payment API is involved.
+    check(os.environ.get("RUNNER_KIND") == "github-hosted"
+          and json.loads(Path(".local/state.json").read_bytes())["PROJECT"] == PROJECT,
+          "ISOLATED_REFUND_HISTORY")
+    query = """
+        SELECT to_jsonb(r) FROM yookassa_refund_receipts r WHERE refund_id='ci-refund';
+    """
+    if write:
+        query = """
+            INSERT INTO payments(id,order_id,tenant_id,amount,currency,status,provider)
+              SELECT 'ci-payment',id,tenant_id,1250.50,'RUB','succeeded','test'
+              FROM orders WHERE tenant_id='default' ORDER BY id LIMIT 1;
+            INSERT INTO payment_refunds(id,payment_id,amount,status)
+              VALUES ('ci-refund','ci-payment',125.00,'succeeded');
+            INSERT INTO yookassa_refund_receipts(refund_id,tenant_id,owner_revision,lines)
+              VALUES ('ci-refund','default',1,'[{}]'::jsonb);
+        """ + query
+    return json.loads(run("REFUND_HISTORY", INSTALL, "compose", "exec", "-T", "postgres", "psql",
+                          "-XqAt", "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c", query))
+
+
 def upgrade():
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     current = Path.cwd()
@@ -469,17 +505,26 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    same_schema = old["release"] in ("0.1.46-rc.1", "0.1.46-rc.2", "0.1.46-rc.3", "0.1.46-rc.4")
-    check((same_schema or old["release"] == "0.1.45-rc.6") and new["release"] == "0.1.46-rc.5"
-          and new["api"] == "0.1.46", "EXACT_UPGRADE_PAIR")
+    check(old["release"] == "0.1.46-rc.5" and new["release"] == "0.1.47-rc.1"
+          and new["api"] == "0.1.47"
+          and hashlib.sha256(before).hexdigest() == "6936ab1a9ea360d002dfbf1feea820a88e612b34aaf0ea249c68459fc37872b7"
+          and hashlib.sha256(after).hexdigest() == "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692",
+          "EXACT_UPGRADE_PAIR")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
-    identity = run("ORIGINAL_IDENTITY", INSTALL, "identity")
-    if old["release"] == "0.1.46-rc.4":
-        registration = json.loads(run("RC4_STUDIO_REGISTER", INSTALL, "studio", "register"))
-        csr = Path(registration["csr"])
-        original_csr = csr.read_bytes()
-        original_keys = studio_credential_inventory(csr.parent / "credentials")
+    original_identity = identity()
+    registration = json.loads(run("RC5_STUDIO_REGISTER", INSTALL, "studio", "register"))
+    check(registration["installation_id"] == original_identity, "REGISTERED_IDENTITY")
+    csr = Path(registration["csr"])
+    original_csr = csr.read_bytes()
+    original_keys = studio_credential_inventory(csr.parent / "credentials")
+
+    def verify_registration():
+        check(json.loads(run("STUDIO_REGISTER_REPEATED", INSTALL, "studio", "register")) == registration
+              and csr.read_bytes() == original_csr
+              and studio_credential_inventory(csr.parent / "credentials") == original_keys,
+              "STUDIO_REGISTRATION_AND_LOCAL_KEYS_RETAINED")
+
     password = owner()
     run("CREATE_BASELINE_ORDER", *SMOKE, "--create")
     buyer = {"email": "buyer@example.com", "password": secrets.token_urlsafe(34)}
@@ -489,7 +534,7 @@ def upgrade():
     seller_checkout("configure")
     seller_checkout("transfer")
     sample = manual_records()
-    accounts = schema_check(same_schema)
+    accounts = schema_check(False)
     old_volumes = volumes()
     pre = Path(run("BACKUP_PREVIOUS", INSTALL, "backup").decode().strip())
     run("VERIFY_PREVIOUS", INSTALL, "verify-backup", pre)
@@ -499,12 +544,8 @@ def upgrade():
     candidate.rename(current)
     (original / ".local").rename(current / ".local")
     os.chdir(current)
-    if same_schema:
-        expect_refusal("NO_MIGRATION_FLAG", b"Use update without", "update", "--confirm-schema-upgrade")
-        run("UPDATE_0092", INSTALL, "update")
-    else:
-        expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
-        run("UPDATE_MANUAL", INSTALL, "update", "--confirm-schema-upgrade")
+    expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
+    run("UPDATE_0093", INSTALL, "update", "--confirm-schema-upgrade")
     active = running_build(after)
     # Unchanged component inputs may reuse the image ID. running_build checks
     # the exact new build tag for every service, including reused images.
@@ -512,45 +553,43 @@ def upgrade():
     check(changed and all(active[name] != baseline[name] for name in changed), "CHANGED_APPLICATIONS_UPDATED")
     declarations()
     check(old_volumes < volumes(), "PREVIOUS_VOLUMES_RETAINED")
-    check(run("UPDATED_IDENTITY", INSTALL, "identity") == identity, "INSTALLATION_ID_RETAINED")
-    if old["release"] == "0.1.46-rc.4":
-        check(json.loads(run("RC5_STUDIO_REGISTER_REPEATED", INSTALL, "studio", "register")) == registration
-              and csr.read_bytes() == original_csr
-              and studio_credential_inventory(csr.parent / "credentials") == original_keys,
-              "STUDIO_REGISTRATION_AND_LOCAL_KEYS_RETAINED")
+    check(identity() == original_identity, "INSTALLATION_ID_RETAINED")
+    verify_registration()
     check(schema_check(True) == accounts, "ACCOUNTS_RETAINED")
     seller_checkout("verify_buyer", buyer=buyer)
     check(manual_records() == sample and owner() == password, "CHECKOUT_RETAINED")
-    if same_schema:
-        check_older_installer(original, b"Unrecognized manual checkout build", with_manifest=True)
-    else:
-        check_older_installer(original, b"Unexpected settings.")
+    check_older_installer(original, b"Unknown installer schema")
     checkout_mode(True)
     filtered_checkout()
     media("UPDATE_MEDIA")
     seller_checkout("edit")
     updated = manual_records()
     check(updated != sample, "POST_UPDATE_POLICY_CHANGED")
-    if same_schema:
-        expect_refusal("NO_PREVIOUS_RESTORE", b"matching installer release", "restore", pre, "--confirm")
-        before_rollback = volumes()
-        run("ROLLBACK_0092", INSTALL, "rollback", "--confirm")
-        check(running_build(before) == baseline and before_rollback < volumes(), "PREVIOUS_IMAGES_NEW_VOLUMES")
-        check(run("ROLLBACK_IDENTITY", INSTALL, "identity") == identity, "ROLLBACK_SAME_IDENTITY")
-        check(schema_check(True) == accounts and owner() == password, "ROLLBACK_ACCOUNTS")
-        seller_checkout("verify_buyer", buyer=buyer)
-        check(manual_records() == updated, "ROLLBACK_KEPT_LATEST_CHECKOUT")
-        checkout_mode(True)
-        filtered_checkout()
-        media("ROLLBACK_MEDIA")
-        seller_checkout("check")
-        return
-    expect_refusal("NO_DOWNGRADE", b"Cannot roll back schema 0092", "rollback", "--confirm")
-    expect_refusal("NO_RC6_RESTORE", b"matching installer release", "restore", pre, "--confirm")
-    check(running_build(after) == active and manual_records() == updated, "NO_ROLLBACK_DATA_LOSS")
+    expect_refusal("NO_PREVIOUS_RESTORE", b"matching installer release", "restore", pre, "--confirm")
+    receipt = refund_fixture(write=True)
+    check(receipt["refund_id"] == "ci-refund", "HISTORY_CREATED_AFTER_UPGRADE")
+    before_rollback = volumes()
+    run("ROLLBACK_APPS_ONLY", INSTALL, "rollback", "--confirm")
+    check(running_build(before) == baseline and before_rollback < volumes(), "PREVIOUS_IMAGES_NEW_VOLUMES")
+    check(identity() == original_identity, "ROLLBACK_SAME_IDENTITY")
+    check(schema_check(True) == accounts and owner() == password, "ROLLBACK_ACCOUNTS")
+    verify_registration()
+    seller_checkout("verify_buyer", buyer=buyer)
+    check(manual_records() == updated and refund_fixture() == receipt, "ROLLBACK_KEPT_LATEST_CHECKOUT_AND_REFUND")
+    checkout_mode(True)
+    filtered_checkout()
+    media("ROLLBACK_MEDIA")
     seller_checkout("check")
+    latest = Path(run("BACKUP_ROLLBACK", INSTALL, "backup").decode().strip())
+    run("VERIFY_ROLLBACK", INSTALL, "verify-backup", latest)
+    check((latest / "versions.json").read_bytes() == after, "BACKUP_MATCHES_SCHEMA")
+    run("RETURN_0093", INSTALL, "rollback", "--confirm")
+    check(running_build(after) == active and manual_records() == updated, "REPEAT_WITHOUT_DATA_LOSS")
+    check(schema_check(True) == accounts and owner() == password, "RETURN_ACCOUNTS")
+    check(identity() == original_identity and refund_fixture() == receipt, "RETURN_IDENTITY_AND_REFUND")
+    verify_registration()
 
-    # Rehearse the only return path. Stop the new project first, keep all
+    # For an old schema, stop the new project first, keep all
     # volumes, restore the pre-transition snapshot in a separate empty project.
     run("STOP_CANDIDATE", INSTALL, "compose", "down")
     check(old_volumes < volumes(), "BOTH_VOLUME_SETS_RETAINED")
@@ -558,12 +597,13 @@ def upgrade():
     # check_older_installer left only a rejected synthetic settings file here.
     (original / ".local/state.json").unlink()
     os.environ["COMPOSE_PROJECT_NAME"] = PROJECT + "recovery"
-    run("RESTORE_RC6", INSTALL, "restore", pre, "--confirm")
-    check(run("RECOVERY_IDENTITY", INSTALL, "identity") != identity, "SEPARATE_RECOVERY_IDENTITY")
-    check(schema_check(False) == accounts, "RC6_ACCOUNTS_RECOVERED")
+    run("RESTORE_RC5", INSTALL, "restore", pre, "--confirm")
+    recovered_identity = identity()
+    check(recovered_identity != original_identity and recovered_identity == identity(), "SEPARATE_RECOVERY_IDENTITY")
+    check(schema_check(False) == accounts, "RC5_ACCOUNTS_RECOVERED")
     seller_checkout("verify_buyer", buyer=buyer)
-    check(manual_records() == sample and owner() == password, "RC6_CHECKOUT_RECOVERED")
-    media("RC6_MEDIA_RECOVERED")
+    check(manual_records() == sample and owner() == password, "RC5_CHECKOUT_RECOVERED")
+    media("RC5_MEDIA_RECOVERED")
     # The single-order smoke test is deliberately stricter than this two-order fixture.
     seller_checkout("recovered")
 
