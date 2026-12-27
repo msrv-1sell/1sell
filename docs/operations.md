@@ -61,6 +61,12 @@ Sign in as the owner and check a known product with an image, its stock, and an 
 
 ## Update
 
+**0.1.47-rc.2 candidate · schema 0100.** Fresh installations start on 0100. To update an existing shop use the exact [0.1.47-rc.1 installer](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.1) and applications on 0093 as your starting point. If an earlier application rollback left rc.5 running, return to rc.1 with the rc.1 installer first. Follow the earlier instructions below only with the named releases.
+
+1. Pause writes, block customer access and keep integrations disabled. With rc.1 [create and verify a backup](#back-up). Retain the installer, images, volumes, installation ID and separate keys. A restore from this copy loses later writes.
+2. Keep `.local` in place. Replace the installer files with the reviewed rc.2 files and run `./install.sh verify-sources`. Check free space for both sets of volumes, images and backups. Then run `./install.sh update --confirm-schema-upgrade` once. The installer takes another snapshot with writers stopped and migrates a restored copy on new volumes. It never downgrades the database. Repeat updates within 0100 use `./install.sh update`.
+3. Check both accounts, stock, reservations, orders, manual payment settings, media and appearance. Keep optional Studio suspended. Resume access to one instance only. If activation fails, check the active release and volumes before retrying. Keep both sets of volumes.
+
 **0.1.47-rc.1 uses schema 0093.** A fresh installation starts on 0093. For an existing installation, first reach the exact 0.1.46-rc.5 release on 0092 using its own installer. The earlier instructions below apply only to their named releases.
 
 1. Pause writes, block customer access and keep external integrations disabled. Use rc.5 to [make and verify a backup](#back-up). Keep the original installer, images and volumes. Separately protect the installation identity, local registration, keys and appearance files.
@@ -98,6 +104,12 @@ Before upgrading, pause external writes and identify any clients calling Core di
 Fresh installations already reserve stock. If rc.6 still uses legacy checkout without reservations, first reconcile outstanding orders and stock and follow the [rc.6 transition instructions using rc.6](https://github.com/msrv-1sell/1sell/blob/v0.1.45-rc.6/docs/operations.md#enable-reservations-in-an-existing-shop). Verify the orders, payment settings and a new backup. Earlier orders receive no retroactive reservation.
 
 ## Roll back
+
+**On 0100** keep the rc.2 installer and migration image. Pause writes, close access and verify a fresh backup. With the previous rc.1 images still present, `./install.sh rollback --confirm` runs the rc.1 applications on a fresh copy of the current data. Schema 0100, later records and the rc.2 backup format stay in place. Verify data and sign-in. To switch back to rc.2 before another update, repeat the backup and rollback procedure using that same rc.2 installer.
+
+Rollback to rc.1 stops if stock guards exist, including retained guards after disconnecting an inventory source. It also stops for unfinished adapter payments, shipments, refunds or pending receipt events. Keep rc.2 running and reconcile those operations. Never delete records to permit rollback. Ordinary manual payment orders, reservations and completed receipts do not block rollback.
+
+[Restore](#restore) a 0100 backup with rc.2 even when the backup was taken while the rc.1 applications were running. To recover 0093 use the pre-upgrade backup and the rc.1 installer. Stop the serving project with its matching installer using `./install.sh compose down` without `--volumes`. Restore in a separate empty project. Never let both copies accept traffic.
 
 **On 0093**, pause writes, close access and verify a new backup. Keep the 0.1.47-rc.1 installer and its migration image. With the previous rc.5 images still available, `./install.sh rollback --confirm` returns the applications to rc.5 on a fresh copy of the current data. Schema 0093 and its refund history remain in place. Backups made here require the 0.1.47-rc.1 installer. Check the running versions, identity, login, orders, refunds, stock and appearance. To return to the newer applications, repeat the backup and rollback procedure before any other update. Restore the original 0092 backup only in a separate empty project with rc.5. That backup predates all later writes.
 

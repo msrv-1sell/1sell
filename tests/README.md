@@ -20,6 +20,10 @@ python3 -IB tests/smoke.py --verify
 backup="$(./install.sh backup)"
 ./install.sh verify-backup "$backup"
 python3 -IB tests/smoke.py --mark
+./install.sh compose down
+# Continue from a second unpacked copy of this precise installer in the same shell.
+cd "${EMPTY_INSTALLER_DIR:?Set the path to the separate installer with no .local}"
+export COMPOSE_PROJECT_NAME="recovery-$(date +%s)"
 ./install.sh restore "$backup" --confirm
 python3 -IB tests/smoke.py --verify --browser
 ```
@@ -31,10 +35,8 @@ python3 -IB tests/smoke.py --verify --browser
 
 The Core probes run through `./install.sh compose exec -T core` so Core needs no published port. Credentials pass through stdin. The only persisted test state is `$RUNNER_TEMP/1sell-smoke.json`, with synthetic identifiers and an order timestamp. Keep the installation directory and backups private. Delete the temporary state when finished. Do not retry creation on a partially populated shop.
 
-One upgrade job installs the exact 0.1.45-rc.6 release in a disposable GitHub runner and prepares a synthetic owner, buyer, product, media, two orders, a held reservation and a consumed one with a confirmed manual payment. It checks refusal without confirmation, then migrates a copy from 0086 to 0092. Both accounts, memberships, manual settings and the complete checkout records are compared privately. An attempted cross-schema rollback must stop before downtime and preserve a subsequent policy edit.
+The manual upgrade workflow starts with the exact 0.1.47-rc.1 tag on 0093. It creates two accounts, media, two orders, stock, a held reservation and a consumed one with a confirmed manual payment. It checks refusal without confirmation and migrates a copy to 0100. It compares records privately, edits payment settings, inserts synthetic history and checks that an unresolved receipt blocks application rollback before downtime.
 
-The workflow then stops the migrated project, retains its volumes and restores the verified pre-upgrade snapshot in a different empty project using rc.6. It checks the original state and both logins again. The installation workflow tests clean setup, both checkout paths, template warnings, revocation, recovery, update and same-schema rollback.
-
-The other two upgrade jobs start from 0.1.46-rc.1 and 0.1.46-rc.2 on 0092. Each rejects the migration flag, updates all three applications and rolls back to the original images on new volumes. It checks both accounts, orders, stock, media, the installation identity, and a payment policy edit made after the upgrade. The installer must keep all previous volumes.
+The workflow then resolves the receipt, runs the rc.1 applications on 0100 with the rc.2 migrator, backs up that state and returns to rc.2. It restores the later 0100 backup with rc.2 and the original 0093 backup with rc.1 in separate empty projects, one at a time. Each installer refuses the opposite schema. The installation workflow tests clean setup, both checkout paths, template warnings, revocation, recovery, update and same-schema rollback.
 
 The install jobs add `--review` to `--create --browser` on isolated shops only. The gallery checks publisher attribution, version-specific verification and external storage information in both languages and sizes. The additional step saves a Starter Basic draft, cancels publication and checks the public view, then verifies a new confirmation is required and publishes once. The direct job uses English at 1440 pixels and retry uses Russian at 390 pixels. The image checks also verify the Core policy snapshot and compare the packaged client declaration with the source file.

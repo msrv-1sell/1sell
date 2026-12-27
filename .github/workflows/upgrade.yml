@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - release: 0.1.46-rc.5
-            previous: "cc1b744edbdcbe9db7607d66b2c37c39bce58fac"
+          - release: 0.1.47-rc.1
+            previous: "fbdbcf972912c7523a6ed83088ee80b34b2c2fac"
     name: Upgrade from ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55

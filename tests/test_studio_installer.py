@@ -161,10 +161,11 @@ class StudioInstaller(unittest.TestCase):
             runtime = candidate / "runtime"
             package.materialize(runtime, {".next/BUILD_ID": b"fixture", "studio-pro/dist/index.js": b"fixture"})
             installer.write(candidate / "build.json", {"build_id": build, "archive": archive, "runtime": identifier,
-                                                       "version": "1.0.0", "inventory": package.runtime_digest(runtime)})
+                                                       "version": "1.0.0", "manifest_sha256": installer.PREVIOUS_MANIFEST,
+                                                       "inventory": package.runtime_digest(runtime)})
             release = {"version": "v1.0.0"}
             args = argparse.Namespace(config=config_file, archive_sha256=archive, runtime=identifier, credentials=root)
-            with (patch.object(installer, "studio_release", return_value=(installer.RC5_046_MANIFEST, {})),
+            with (patch.object(installer, "studio_release", return_value=(installer.PREVIOUS_MANIFEST, {})),
                   patch.object(installer, "studio_archive", return_value=(None, {"release": release, "publisher_id": "fixture"}, None)),
                   patch.object(installer, "template_root", return_value=root / "template"),
                   patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
@@ -217,11 +218,12 @@ class StudioInstaller(unittest.TestCase):
             cfg = {"BUILD_ID": build}
             installer.release(cfg).mkdir(parents=True)
             data = {"build_id": build, "archive": archive, "runtime": identifier, "version": "1.0.0",
+                    "manifest_sha256": installer.PREVIOUS_MANIFEST,
                     "inventory": package.runtime_digest(runtime), "settings": {}, "credentials": "/unused"}
             installer.write(root / "active.json", data)
             build_state = {k: v for k, v in data.items() if k not in ("settings", "credentials")}
             installer.write(runtime.parent / "build.json", build_state)
-            with (patch.object(installer, "studio_release", return_value=(installer.RC5_046_MANIFEST, {})),
+            with (patch.object(installer, "studio_release", return_value=(installer.PREVIOUS_MANIFEST, {})),
                   patch.object(installer, "installation_identity", return_value={"installation_id": "fixture"}),
                   patch.object(profile, "settings", return_value={}),
                   patch.object(profile, "override", return_value={"services": {}}) as overlay):
@@ -253,11 +255,11 @@ class StudioInstaller(unittest.TestCase):
                 else:
                     installer.write(lock, installer.LOCK.read_bytes())
                 checksum = installer.digest(lock)
-                old_pin = checksum if older else installer.RC5_046_MANIFEST
-                with (patch.object(installer, "RC5_046_MANIFEST", old_pin),
+                old_pin = checksum if older else installer.PREVIOUS_MANIFEST
+                with (patch.object(installer, "PREVIOUS_MANIFEST", old_pin),
                       patch.object(package, "OWNER_CHECK_SHA256", installer.digest(core))):
                     self.assertTrue(installer.studio_build_supported(cfg))
-                    self.assertEqual(installer.studio_build_matches(cfg, {}), older)
+                    self.assertFalse(installer.studio_build_matches(cfg, {}))
                     self.assertTrue(installer.studio_build_matches(cfg, {"manifest_sha256": checksum}))
                     self.assertFalse(installer.studio_build_matches(cfg, {"manifest_sha256": "0"*64}))
                     archive_id = "a"*64

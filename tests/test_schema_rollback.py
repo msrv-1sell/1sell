@@ -131,7 +131,7 @@ class SchemaTests(unittest.TestCase):
             self.run_migrations(target, self.copy)
         self.compose.assert_not_called()
 
-    def test_unsafe_privileges_on_restored_0093_block_activation(self):
+    def test_unsafe_privileges_on_restored_0100_block_activation(self):
         target = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
         self.volumes.return_value = 0
         self.verify.return_value = target

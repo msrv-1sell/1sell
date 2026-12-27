@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -127,8 +128,8 @@ def checkout_mode(enabled, *, previous=False):
     model = json.loads(run("COMPOSE_MODEL", INSTALL, "compose", "config", "--format", "json"))
     for service, spec in model["services"].items():
         env = spec.get("environment", {})
-        check(not any(name.startswith(("STUDIO_", "SAAS_EXTENSION_")) for name in env),
-              "NO_STUDIO_OR_HOSTED_SERVICE")
+        check(not any(name.startswith(("STUDIO_", "SAAS_EXTENSION_", "CHECKOUT_ADAPTERS_", "UNF_STOCK_GUARD_")) for name in env),
+              "NO_STUDIO_HOSTED_OR_EXTERNAL_ADAPTERS")
         if service in ("core", "storefront"):
             check(env.get("ON_PREM_CHECKOUT_ENABLED") == str(int(enabled))
                   and env.get("ON_PREM_CHECKOUT_SECRET", "") == secret, "SERVER_CHECKOUT_SETTINGS")
@@ -449,7 +450,7 @@ def manual_records():
 
 def schema_check(upgraded):
     state = json.loads(Path(".local/state.json").read_bytes())
-    version = "0093_yookassa_refund_receipts" if upgraded else "0092_studio_peer_denials"
+    version = "0100_checkout_refunds" if upgraded else "0093_yookassa_refund_receipts"
     marker = Path(".local/releases") / state.get("MIGRATOR_BUILD_ID", state["BUILD_ID"]) / "schema"
     check(marker.read_text() == version and state.get("INSTALLER_SCHEMA") == version,
           "SCHEMA_MARKER")
@@ -473,12 +474,18 @@ def schema_check(upgraded):
     """)
 
 
+def check_history_project(write):
+    project = os.environ["COMPOSE_PROJECT_NAME"]
+    allowed = {PROJECT} if write else {PROJECT, PROJECT + "newcopy"}
+    check(os.environ.get("RUNNER_KIND") == "github-hosted" and project in allowed
+          and json.loads(Path(".local/state.json").read_bytes())["PROJECT"] == project,
+          "ISOLATED_HISTORY_PROJECT")
+
+
 def refund_fixture(*, write=False):
     # Synthetic local rows exercise the history that an application rollback
     # must preserve. No provider or payment API is involved.
-    check(os.environ.get("RUNNER_KIND") == "github-hosted"
-          and json.loads(Path(".local/state.json").read_bytes())["PROJECT"] == PROJECT,
-          "ISOLATED_REFUND_HISTORY")
+    check_history_project(write)
     query = """
         SELECT to_jsonb(r) FROM yookassa_refund_receipts r WHERE refund_id='ci-refund';
     """
@@ -496,6 +503,22 @@ def refund_fixture(*, write=False):
                           "-XqAt", "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c", query))
 
 
+def receipt_events(status=None):
+    """Retain the complete 0100 history and resolve its pending event, without a provider."""
+    check_history_project(status is not None)
+    query = """
+        SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM checkout_adapter_receipt_events e;
+    """
+    if status is not None:
+        check(status in ("pending", "succeeded"), "EXPECTED_RECEIPT_STATE")
+        query = """
+            INSERT INTO checkout_adapter_receipt_events(tenant_id, operation_id, kind, status)
+              VALUES ('default','00000000-0000-4000-8000-000000000001','refund','%s');
+        """ % status + query
+    return json.loads(run("RECEIPT_EVENTS", INSTALL, "compose", "exec", "-T", "postgres", "psql",
+                          "-XqAt", "-U", "postgres", "-d", "onesell", "-v", "ON_ERROR_STOP=1", "-c", query))
+
+
 def upgrade():
     check(os.environ.get("RUNNER_KIND") == "github-hosted", "DISPOSABLE_RUNNER")
     current = Path.cwd()
@@ -505,15 +528,15 @@ def upgrade():
     before = Path("versions.json").read_bytes()
     after = (candidate / "versions.json").read_bytes()
     old, new = json.loads(before), json.loads(after)
-    check(old["release"] == "0.1.46-rc.5" and new["release"] == "0.1.47-rc.1"
+    check(old["release"] == "0.1.47-rc.1" and new["release"] == "0.1.47-rc.2"
           and new["api"] == "0.1.47"
-          and hashlib.sha256(before).hexdigest() == "6936ab1a9ea360d002dfbf1feea820a88e612b34aaf0ea249c68459fc37872b7"
-          and hashlib.sha256(after).hexdigest() == "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692",
+          and hashlib.sha256(before).hexdigest() == "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692"
+          and hashlib.sha256(after).hexdigest() == "e355c735f1cd8af540b3a7c62baef2de4afc52d504a838e4a2b40f204b20b868",
           "EXACT_UPGRADE_PAIR")
     run("INSTALL_PREVIOUS", INSTALL)
     baseline = running_build(before)
     original_identity = identity()
-    registration = json.loads(run("RC5_STUDIO_REGISTER", INSTALL, "studio", "register"))
+    registration = json.loads(run("RC1_STUDIO_REGISTER", INSTALL, "studio", "register"))
     check(registration["installation_id"] == original_identity, "REGISTERED_IDENTITY")
     csr = Path(registration["csr"])
     original_csr = csr.read_bytes()
@@ -545,7 +568,7 @@ def upgrade():
     (original / ".local").rename(current / ".local")
     os.chdir(current)
     expect_refusal("NOTICE_BEFORE_UPGRADE", b"--confirm-schema-upgrade", "update")
-    run("UPDATE_0093", INSTALL, "update", "--confirm-schema-upgrade")
+    run("UPDATE_0100", INSTALL, "update", "--confirm-schema-upgrade")
     active = running_build(after)
     # Unchanged component inputs may reuse the image ID. running_build checks
     # the exact new build tag for every service, including reused images.
@@ -568,6 +591,10 @@ def upgrade():
     expect_refusal("NO_PREVIOUS_RESTORE", b"matching installer release", "restore", pre, "--confirm")
     receipt = refund_fixture(write=True)
     check(receipt["refund_id"] == "ci-refund", "HISTORY_CREATED_AFTER_UPGRADE")
+    check([event["status"] for event in receipt_events("pending")] == ["pending"], "PENDING_RECEIPT")
+    expect_refusal("PENDING_RECEIPT_BLOCKS_ROLLBACK", b"pending adapter receipts", "rollback", "--confirm")
+    events = receipt_events("succeeded")
+    check([event["status"] for event in events] == ["pending", "succeeded"], "SETTLED_RECEIPT")
     before_rollback = volumes()
     run("ROLLBACK_APPS_ONLY", INSTALL, "rollback", "--confirm")
     check(running_build(before) == baseline and before_rollback < volumes(), "PREVIOUS_IMAGES_NEW_VOLUMES")
@@ -576,6 +603,7 @@ def upgrade():
     verify_registration()
     seller_checkout("verify_buyer", buyer=buyer)
     check(manual_records() == updated and refund_fixture() == receipt, "ROLLBACK_KEPT_LATEST_CHECKOUT_AND_REFUND")
+    check(receipt_events() == events, "ROLLBACK_KEPT_SETTLED_HISTORY")
     checkout_mode(True)
     filtered_checkout()
     media("ROLLBACK_MEDIA")
@@ -583,27 +611,45 @@ def upgrade():
     latest = Path(run("BACKUP_ROLLBACK", INSTALL, "backup").decode().strip())
     run("VERIFY_ROLLBACK", INSTALL, "verify-backup", latest)
     check((latest / "versions.json").read_bytes() == after, "BACKUP_MATCHES_SCHEMA")
-    run("RETURN_0093", INSTALL, "rollback", "--confirm")
+    run("RETURN_0100", INSTALL, "rollback", "--confirm")
     check(running_build(after) == active and manual_records() == updated, "REPEAT_WITHOUT_DATA_LOSS")
     check(schema_check(True) == accounts and owner() == password, "RETURN_ACCOUNTS")
     check(identity() == original_identity and refund_fixture() == receipt, "RETURN_IDENTITY_AND_REFUND")
     verify_registration()
 
-    # For an old schema, stop the new project first, keep all
-    # volumes, restore the pre-transition snapshot in a separate empty project.
+    check(receipt_events() == events, "RETURN_KEPT_SETTLED_HISTORY")
+    media("RETURN_MEDIA")
+    seller_checkout("check")
+    # Keep the application and database volumes intact. Restore each backup
+    # under its own matched installer, with just one project serving at a time.
     run("STOP_CANDIDATE", INSTALL, "compose", "down")
     check(old_volumes < volumes(), "BOTH_VOLUME_SETS_RETAINED")
+    shutil.copytree(current, candidate, ignore=shutil.ignore_patterns(".local"))
+    os.chdir(candidate)
+    os.environ["COMPOSE_PROJECT_NAME"] = PROJECT + "newcopy"
+    run("RESTORE_RC2", INSTALL, "restore", latest, "--confirm")
+    check(schema_check(True) == accounts and owner() == password, "RC2_ACCOUNTS_RECOVERED")
+    check(manual_records() == updated and refund_fixture() == receipt and receipt_events() == events,
+          "RC2_CHECKOUT_AND_HISTORY_RECOVERED")
+    seller_checkout("verify_buyer", buyer=buyer)
+    seller_checkout("check")
+    media("RC2_MEDIA_RECOVERED")
+    run("STOP_RC2_RECOVERY", INSTALL, "compose", "down")
     os.chdir(original)
     # check_older_installer left only a rejected synthetic settings file here.
     (original / ".local/state.json").unlink()
     os.environ["COMPOSE_PROJECT_NAME"] = PROJECT + "recovery"
-    run("RESTORE_RC5", INSTALL, "restore", pre, "--confirm")
+    rejected = subprocess.run([INSTALL, "restore", latest, "--confirm"], stdin=subprocess.DEVNULL,
+                              capture_output=True)
+    check(rejected.returncode == 1 and b"Unknown installer schema" in rejected.stderr
+          and not (original / ".local/state.json").exists(), "RC1_REFUSES_0100")
+    run("RESTORE_RC1", INSTALL, "restore", pre, "--confirm")
     recovered_identity = identity()
     check(recovered_identity != original_identity and recovered_identity == identity(), "SEPARATE_RECOVERY_IDENTITY")
-    check(schema_check(False) == accounts, "RC5_ACCOUNTS_RECOVERED")
+    check(schema_check(False) == accounts, "RC1_ACCOUNTS_RECOVERED")
     seller_checkout("verify_buyer", buyer=buyer)
-    check(manual_records() == sample and owner() == password, "RC5_CHECKOUT_RECOVERED")
-    media("RC5_MEDIA_RECOVERED")
+    check(manual_records() == sample and owner() == password, "RC1_CHECKOUT_RECOVERED")
+    media("RC1_MEDIA_RECOVERED")
     # The single-order smoke test is deliberately stricter than this two-order fixture.
     seller_checkout("recovered")
 

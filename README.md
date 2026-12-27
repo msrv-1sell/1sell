@@ -4,6 +4,8 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
+The [0.1.47-rc.2 candidate](docs/preview-0.1.47-rc.2.md) in this source tree uses schema 0100. The downloads below are for the published rc.1 release on 0093. Follow the instructions that came with your installer.
+
 **Testing preview.** Use [1sell 0.1.47-rc.1](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.1) on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.47-rc.1.md).
 
 **Fresh installations** use schema 0093 and reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrades require 0.1.46-rc.5 on schema 0092. After upgrading you can roll back the applications while keeping schema 0093. Read the [update and recovery procedure](docs/operations.md#update) first.

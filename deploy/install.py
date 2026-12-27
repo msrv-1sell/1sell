@@ -47,11 +47,11 @@ TEMPLATE_LIMIT = 16 * 1024
 BEFORE_EVIDENCE = "0084_seller_legal_receipts"
 WITH_EVIDENCE = "0085_paid_legal_evidence"
 WITH_CHECKOUT = "0086_on_prem_manual_payments"
-PREVIOUS_SCHEMA = "0092_studio_peer_denials"
-CURRENT_SCHEMA = "0093_yookassa_refund_receipts"
+PREVIOUS_SCHEMA = "0093_yookassa_refund_receipts"
+CURRENT_SCHEMA = "0100_checkout_refunds"
 MIGRATOR = "MIGRATOR_BUILD_ID"
-RC5_046_MANIFEST = "6936ab1a9ea360d002dfbf1feea820a88e612b34aaf0ea249c68459fc37872b7"
-CURRENT_MANIFEST = "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692"
+PREVIOUS_MANIFEST = "ab647b735a22ac0174eec0209a585eff58d7ffe34ff409670914ec7797664692"
+CURRENT_MANIFEST = "e355c735f1cd8af540b3a7c62baef2de4afc52d504a838e4a2b40f204b20b868"
 SCHEMA = "INSTALLER_SCHEMA"
 # Previous installers reject unknown state fields. Never drop this marker while
 # an installation needs the newer checkout checks, even on a legacy upgrade.
@@ -64,11 +64,6 @@ RC4_MANIFEST = "0a05f78274e01706f231623175f0b442aafc4e81077ccf1de01a1c177cfb77e9
 # rc.5 and rc.6 have the same filtered Core and storefront on schema 0086.
 RC5_MANIFEST = "94afa50eb9d593b4e5dd7144b80c568893998831eae95969378b7d44754a084b"
 RC6_MANIFEST = "0a777cd2f2e2a475bc1a803066595949ce11b440b2b689adb2fa8886a21d0842"
-# These earlier 0.1.46 builds share checkout and schema 0092.
-RC1_046_MANIFEST = "378515540e505cc5bccd34b6b3eae15362bd12402bdd0b95564cc9deeba15018"
-RC2_046_MANIFEST = "ed3977cd950afcbf203f43f1dca74d6fe45cd9bda999179944c828add45a51b1"
-RC3_046_MANIFEST = "7371b67aafe4b6591168aae5b51dbde05c5a602ca1d0427b08c065ab718bc351"
-RC4_046_MANIFEST = "92269125db696e0a7b713f0d92110cc66aed4f217fb4f54c74cd5178587fa945"
 LEGACY = "legacy-v1"
 
 
@@ -247,13 +242,8 @@ def release(cfg):
     return HOME / "releases" / cfg["BUILD_ID"]
 
 
-def compatible_0092():
-    return {RC1_046_MANIFEST, RC2_046_MANIFEST, RC3_046_MANIFEST, RC4_046_MANIFEST, RC5_046_MANIFEST}
-
-
 def migration_build(cfg):
-    # A rollback after 0093 keeps the database, migrator and recovery format
-    # at 0093. Only the application containers use the previous release.
+    # Application rollback never changes the database head or backup version.
     if MIGRATOR not in cfg:
         return cfg
     newer = dict(cfg)
@@ -271,9 +261,9 @@ def check_manual_build(cfg):
         allowed = {RC4_MANIFEST} if mode == UNFILTERED else {RC5_MANIFEST, RC6_MANIFEST, digest(LOCK)}
         if MIGRATOR in cfg:
             migration_build(cfg)
-            allowed = {RC5_046_MANIFEST}
+            allowed = {PREVIOUS_MANIFEST}
         elif cfg.get(SCHEMA) == PREVIOUS_SCHEMA:
-            allowed = compatible_0092()
+            allowed = {PREVIOUS_MANIFEST}
         elif SCHEMA in cfg:
             allowed = {CURRENT_MANIFEST}
         require(digest(private(release(cfg) / "versions.json")) in allowed,
@@ -354,7 +344,7 @@ def studio_release(cfg):
     folder = release(cfg)
     check_manual_build(cfg)
     checksum, lock = verified_lock(private(folder / "versions.json").read_bytes(),
-                                    {RC5_046_MANIFEST, CURRENT_MANIFEST})
+                                    {PREVIOUS_MANIFEST, CURRENT_MANIFEST})
     core = folder / "1sell-core/src/core/services/studio_release_onprem.py"
     require(core.is_file() and not core.is_symlink() and digest(core) == studio_package.OWNER_CHECK_SHA256,
             "The installed Core does not support this owner check.")
@@ -371,8 +361,7 @@ def studio_build_supported(cfg):
 
 def studio_build_matches(cfg, state):
     checksum, _ = studio_release(cfg)
-    # Only an unmodified rc.5 selection predating this field is compatible.
-    return state.get("manifest_sha256", RC5_046_MANIFEST) == checksum
+    return state.get("manifest_sha256") == checksum
 
 
 def studio_state(root):
@@ -1019,11 +1008,42 @@ def require_empty_checkout(cfg):
     require(safe == "t", "Cannot replace checkout history. Recover in a separate empty project.")
 
 
+def require_rc1_compatible(cfg):
+    # Query as the local PostgreSQL administrator, across all tenants. Even
+    # offboarded UNF rows still fence delayed absolute stock writes in rc.2.
+    # Core tracks receipt status separately from payments and refunds.
+    status = sql(cfg, """SET LOCAL row_security = off;
+        SELECT CASE
+          WHEN EXISTS (SELECT FROM public.unf_stock_guards) THEN 'stock'
+          WHEN EXISTS (SELECT FROM public.checkout_adapter_operations
+              WHERE NOT COALESCE(CASE kind
+                WHEN 'payment' THEN result->>'status' IN ('succeeded','failed','cancelled')
+                WHEN 'shipping' THEN result->>'status' IN ('delivered','failed','cancelled')
+              END, false)) THEN 'operation'
+          WHEN EXISTS (SELECT FROM public.checkout_adapter_refunds
+              WHERE NOT COALESCE(result->>'status' IN ('succeeded','failed'), false)) THEN 'refund'
+          WHEN EXISTS (SELECT FROM (
+              SELECT DISTINCT ON (tenant_id, kind, operation_id) status
+              FROM public.checkout_adapter_receipt_events
+              ORDER BY tenant_id, kind, operation_id, id DESC
+          ) latest WHERE status NOT IN ('succeeded','cancelled')) THEN 'receipt'
+          ELSE 'ready'
+        END""")
+    reasons = {
+        "stock": "rc.1 cannot enforce existing UNF stock guards, including offboarded rows.",
+        "operation": "Reconcile unfinished adapter payments or shipments in rc.2 first.",
+        "refund": "Reconcile unfinished adapter refunds in rc.2 first.",
+        "receipt": "Resolve pending adapter receipts in rc.2 first.",
+    }
+    require(status == "ready", "Application rollback blocked. " +
+            reasons.get(status, "Cannot verify compatibility with rc.1."))
+
+
 def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
     if copy and SCHEMA in cfg:
         source = verify(copy)
         expected = source.get(SCHEMA)
-        manifests = {PREVIOUS_SCHEMA: RC5_046_MANIFEST, CURRENT_SCHEMA: CURRENT_MANIFEST}
+        manifests = {PREVIOUS_SCHEMA: PREVIOUS_MANIFEST, CURRENT_SCHEMA: CURRENT_MANIFEST}
         require(expected in manifests and digest(private(copy / "versions.json")) == manifests[expected],
                 "Unsupported source manifest for migration.")
     info("Starting PostgreSQL and creating separate database roles.")
@@ -1045,6 +1065,8 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
         # A restore or upgrade must start from the same revision we inspected
         # before stopping writers. Never migrate an unexpected dump.
         require(schema(cfg) == expected, "Unexpected schema in restored copy.")
+    if MIGRATOR in cfg:
+        require_rc1_compatible(cfg)
     if check_checkout:
         require(copy, "Missing checkout rollback copy.")
         require_empty_checkout(cfg)
@@ -1078,6 +1100,18 @@ def migrate(cfg, copy=None, *, downgrade_build=None, check_checkout=False):
             'onesell_runtime', 'saas_connector_owner_revision_seq', 'USAGE,UPDATE')
             AND has_table_privilege('onesell_runtime', 'yookassa_refund_receipts', 'SELECT')
             AND has_table_privilege('onesell_runtime', 'yookassa_refund_receipts', 'INSERT')
+            AND NOT EXISTS (
+                SELECT FROM unnest(ARRAY[
+                    'unf_stock_guards', 'unf_stock_movements', 'checkout_adapter_profiles',
+                    'checkout_adapter_quotes', 'checkout_adapter_operations', 'checkout_packaging_rules',
+                    'checkout_adapter_refunds', 'checkout_adapter_receipt_events'
+                ]) tables(name)
+                LEFT JOIN pg_class c ON c.oid=to_regclass('public.' || name)
+                WHERE c.oid IS NULL OR NOT c.relrowsecurity OR NOT c.relforcerowsecurity
+                   OR NOT has_table_privilege('onesell_runtime', c.oid, 'SELECT')
+                   OR NOT has_table_privilege('onesell_runtime', c.oid, 'INSERT')
+                   OR NOT has_table_privilege('onesell_runtime', c.oid, 'UPDATE')
+            )
             AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
                  WHERE oid='public.yookassa_refund_receipts'::regclass)""") == "t",
                 "Unsafe restored application privileges.")
@@ -1140,9 +1174,9 @@ def verify(copy):
     if checksum == CURRENT_MANIFEST or source.get(SCHEMA) == CURRENT_SCHEMA:
         require(source.get(SCHEMA) == CURRENT_SCHEMA and checksum == CURRENT_MANIFEST,
                 "The backup is missing the current schema marker.")
-    elif checksum in compatible_0092() or SCHEMA in source:
-        require(source.get(SCHEMA) == PREVIOUS_SCHEMA and checksum in compatible_0092(),
-                "The backup does not match schema 0092.")
+    elif checksum == PREVIOUS_MANIFEST or SCHEMA in source:
+        require(source.get(SCHEMA) == PREVIOUS_SCHEMA and checksum == PREVIOUS_MANIFEST,
+                "The backup does not match schema 0093.")
     info("Backup file set and SHA-256 checksums verified.")
     return source
 
@@ -1219,19 +1253,19 @@ def check_update_source(old, confirmed):
     expected = old.get(SCHEMA)
     crossing = expected == PREVIOUS_SCHEMA
     application = PREVIOUS_SCHEMA if MIGRATOR in old else expected
-    allowed = RC5_046_MANIFEST if application == PREVIOUS_SCHEMA else CURRENT_MANIFEST
+    allowed = PREVIOUS_MANIFEST if application == PREVIOUS_SCHEMA else CURRENT_MANIFEST
     require(old.get(CHECKOUT) == MANUAL and expected in (PREVIOUS_SCHEMA, CURRENT_SCHEMA)
             and digest(private(root / "versions.json")) == allowed
             and private(root / "schema").read_text() == application and schema(old) == expected,
-            "Unsupported update source. Upgrade older installations to the exact 0.1.46-rc.5 first.")
+            "Unsupported update source. Switch to the exact 0.1.47-rc.1 applications on schema 0093 first.")
     migration_build(old)
     if crossing:
-        info("WARNING: Schema 0093 cannot return to 0092. Retain the pre-upgrade backup. "
+        info("WARNING: Schema 0100 cannot return to 0093. Retain the pre-upgrade backup. "
              "Roll back only the applications. Recover the previous schema separately.")
-        info("Переход на схему 0093 необратим. Сохраните резервную копию. Вернуть можно только приложения.")
+        info("Переход на схему 0100 необратим. Сохраните резервную копию. Вернуть можно только приложения.")
         require(confirmed, "After reviewing docs/operations.md, use update --confirm-schema-upgrade.")
     else:
-        require(not confirmed, "Use update without --confirm-schema-upgrade on schema 0093.")
+        require(not confirmed, "Use update without --confirm-schema-upgrade on schema 0100.")
 
 
 def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, allow_unfiltered=False):
@@ -1305,21 +1339,22 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
             require(old.get(SCHEMA) == current == CURRENT_SCHEMA
                     and prior.get(SCHEMA) in (PREVIOUS_SCHEMA, CURRENT_SCHEMA)
                     and old.get(CHECKOUT) == prior.get(CHECKOUT) == MANUAL,
-                    "Cannot roll back schema 0092 or 0093. Use a matching installer.")
+                    "Cannot roll back schema 0093 or 0100. Use a matching installer.")
             check_manual_build(old)
             cfg.pop(MIGRATOR, None)
             if target == PREVIOUS_SCHEMA:
                 require(MIGRATOR not in old and (prior[SCHEMA] == PREVIOUS_SCHEMA
                         or prior.get(MIGRATOR) == old["BUILD_ID"])
-                        and digest(private(release(cfg) / "versions.json")) == RC5_046_MANIFEST,
-                        "Only the reviewed rc.5 applications can run on schema 0093.")
+                        and digest(private(release(cfg) / "versions.json")) == PREVIOUS_MANIFEST,
+                        "Only the reviewed rc.1 applications can run on schema 0100.")
+                require_rc1_compatible(old)
                 cfg[MIGRATOR] = old["BUILD_ID"]
                 docker("image", "inspect", f"{cfg['PROJECT']}-core:{cfg[MIGRATOR]}")
                 target = CURRENT_SCHEMA
-                info("Returning to rc.5 applications. Database and backups remain on schema 0093.")
+                info("Returning to rc.1 applications. Database and backups remain on schema 0100.")
             else:
                 require(prior[SCHEMA] == target == CURRENT_SCHEMA and MIGRATOR not in prior,
-                        "Cannot roll back schema 0092 or 0093.")
+                        "Cannot roll back schema 0093 or 0100.")
         require((CHECKOUT in old) == (current in (WITH_CHECKOUT, CURRENT_SCHEMA))
                 and (CHECKOUT in cfg) == (target in (WITH_CHECKOUT, CURRENT_SCHEMA)),
                 "The installed checkout format does not match the schema.")
@@ -1364,6 +1399,8 @@ def deploy(action, old, copy=None, replacement=None, *, confirm_schema=False, al
         if exists:
             safety = snapshot(old)
             info(f"Pre-change backup: .local/backups/{safety.name}")
+            if MIGRATOR in cfg:
+                require_rc1_compatible(old)
             if checked:
                 require(require_empty_evidence(old) == checked, "Database revision changed during backup.")
             if check_checkout:
@@ -1475,7 +1512,7 @@ def main():
         sub.add_parser(mode)
     update = sub.add_parser("update", allow_abbrev=False)
     update.add_argument("--confirm-schema-upgrade", action="store_true",
-                        help="Confirm the one-way move from 0.1.46-rc.5 to schema 0093.")
+                        help="Confirm the one-way move from 0.1.47-rc.1 to schema 0100.")
     sub.add_parser("identity", help="Show the persistent local installation UUID")
     for mode in ("restore", "rollback"):
         command = sub.add_parser(mode)
