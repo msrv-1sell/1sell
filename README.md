@@ -6,7 +6,9 @@ Run your own online store on Linux. 1sell includes a storefront for buyers, a da
 
 **Testing preview.** Use [1sell 0.1.47-rc.2](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.2) on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.47-rc.2.md).
 
-**Fresh installations** use schema 0100 and reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrades require 0.1.47-rc.1 on schema 0093. After upgrading you can roll back the applications while keeping schema 0100. Read the [update and recovery procedure](docs/operations.md#update) first.
+**This source revision** is the [0.1.47-rc.3 candidate](docs/preview-0.1.47-rc.3.md) for isolated testing. The downloads below are for the published rc.2. If you already have the reviewed candidate files, follow the [included installation guide](docs/install.md). Upgrade to rc.3 from rc.2 on schema 0100.
+
+**Fresh installations** use schema 0100 and reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrades to rc.2 require 0.1.47-rc.1 on schema 0093. After upgrading you can roll back the applications while keeping schema 0100. Read the [update and recovery procedure](docs/operations.md#update) first.
 
 ## Install locally
 

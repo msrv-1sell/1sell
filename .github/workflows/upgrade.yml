@@ -14,6 +14,10 @@ jobs:
         include:
           - release: 0.1.47-rc.1
             previous: "fbdbcf972912c7523a6ed83088ee80b34b2c2fac"
+            target: "f5416c28956f02775937b11ad64a6c4dd3b2991f"
+          - release: 0.1.47-rc.2
+            previous: "f5416c28956f02775937b11ad64a6c4dd3b2991f"
+            target: ${{ github.sha }}
     name: Upgrade from ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -32,19 +36,25 @@ jobs:
       - name: Extract a verified ancestor and the proposed upgrade
         env:
           PREVIOUS: ${{ matrix.previous }}
+          TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           [[ "$PREVIOUS" =~ ^[0-9a-f]{40}$ && "$PREVIOUS" != "$GITHUB_SHA" ]]
           test "$(git cat-file -t "$PREVIOUS")" = commit
-          git merge-base --is-ancestor "$PREVIOUS" HEAD
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$PREVIOUS" != "$TARGET" ]]
+          git merge-base --is-ancestor "$PREVIOUS" "$TARGET"
+          git merge-base --is-ancestor "$TARGET" HEAD
           git archive --prefix=onesell/ "$PREVIOUS" | tar -xf - -C "$RUNNER_TEMP"
-          git archive --prefix=candidate/ HEAD | tar -xf - -C "$RUNNER_TEMP"
+          git archive --prefix=candidate/ "$TARGET" | tar -xf - -C "$RUNNER_TEMP"
+          # The published rc.2 installer owns the 0093 -> 0100 transition.
+          # Its matching checks need a stable path when the target tree moves.
+          git archive --prefix=checks/ "$TARGET" | tar -xf - -C "$RUNNER_TEMP"
       - name: Verify the upgrade, recovery boundary and data after rollback or restore
         shell: bash
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: |
           cd "$RUNNER_TEMP/onesell"
-          python3 -IB "$GITHUB_WORKSPACE/.github/ci.py" upgrade
+          python3 -IB "$RUNNER_TEMP/checks/.github/ci.py" upgrade

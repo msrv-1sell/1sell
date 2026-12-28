@@ -452,7 +452,34 @@ def review_publication(page, origin, store, locale, width):
     stage("PUBLISHED")
 
 
-def browser(store, admin, state, owner, *, create=False, retry=False, manual=False, review=False):
+def seller_review(page, origin, state, owner, *, preview):
+    """Use the current session only. End it after the last authenticated check."""
+    for width in (390, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        for lang in ("ru", "en"):
+            ru = lang == "ru"
+            query = urlencode({"external_id": state["sample"], "lang": lang})
+            require(page.goto(origin + "/shops/default/product?" + query).ok, "product detail")
+            page.get_by_role("heading", name="Sample mug " + state["sample"], exact=True).wait_for()
+            if preview:
+                section = page.get_by_role("region", name="Описание товара" if ru else "Product description")
+                section.locator(".product-description-preview strong").filter(has_text="Ceramic").wait_for()
+                require(section.locator(".product-description-preview button, .product-description-preview img").count() == 0,
+                        "unexpected product markup")
+                section.locator("summary").press("Enter")
+                require("**Ceramic**" in section.locator(".product-description").inner_text(), "Markdown source")
+            require(page.goto(origin + "/me?lang=" + lang).ok, "seller profile")
+            page.get_by_role("heading", name="Мой профиль" if ru else "My profile", exact=True).wait_for()
+            require(page.locator(".profile-email").inner_text() == owner["email"]
+                    and page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "seller profile layout")
+    page.get_by_role("button", name="Sign out", exact=True).click()
+    page.locator('input[name="credential"]').wait_for()
+    require(page.goto(origin + "/me?lang=en").ok, "anonymous profile")
+    page.get_by_text("Sign in to view your profile.", exact=True).wait_for()
+    require(owner["email"] not in page.locator("body").inner_text(), "seller profile after logout")
+
+
+def browser(store, admin, state, owner, *, create=False, retry=False, manual=False, review=False, preview=False):
     from playwright.sync_api import sync_playwright
 
     # Trust only the generated certificate's public key in this browser.
@@ -533,6 +560,7 @@ def browser(store, admin, state, owner, *, create=False, retry=False, manual=Fal
                     require(title in cells and state["sample"] in cells and "2" in cells.split("\t")
                             and "125,00" in cells and "Новый" in details and "250,00" in details,
                             "seller order page")
+                seller_review(page, origin, state, owner, preview=preview)
             else:
                 page.locator("#catalog").get_by_text(title, exact=True).first.wait_for()
                 if create:
@@ -551,7 +579,9 @@ def main():
     parser.add_argument("--browser", action="store_true", help="use Playwright Chromium for UI checks")
     parser.add_argument("--retry", action="store_true", help="lose the checkout response and retry the same order")
     parser.add_argument("--review", action="store_true", help="cancel then publish Starter Basic on a new test shop")
+    parser.add_argument("--preview", action="store_true", help="verify the CI product description after recovery")
     args = parser.parse_args()
+    require(not args.preview or (args.browser and args.action == "verify"), "use --preview with --verify --browser")
     require(not args.retry or (args.browser and args.action == "create"), "use --retry with --create --browser")
     require(not args.review or (args.browser and args.action == "create"), "use --review with --create --browser")
     action = args.action
@@ -602,7 +632,7 @@ def main():
         require(catalog(store, state) == state["offer"], "public offer identity")
         require(seller(action, state, owner) == state["created"], "original seller order")
     if args.browser:
-        browser(store, admin, state, owner)
+        browser(store, admin, state, owner, preview=args.preview)
         print("PASS: browser")
     print(f"PASS: {action}")
 

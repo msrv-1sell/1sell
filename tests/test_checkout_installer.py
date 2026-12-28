@@ -158,26 +158,20 @@ class TransitionTests(unittest.TestCase):
             (self.copy / name).touch()
         self.verify.return_value = dict(self.active)
 
-    def test_schema_upgrade_requires_exact_rc1_and_explicit_confirmation(self):
-        manifest = app.release(self.active) / "versions.json"
-        app.write(manifest, b"synthetic release rc.1")
-        self.sql.return_value = app.WITH_CHECKOUT
-        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
-            app.deploy("update", self.active, confirm_schema=True)
-        self.active[app.SCHEMA] = app.PREVIOUS_SCHEMA
-        app.write(app.release(self.active) / "schema", app.PREVIOUS_SCHEMA.encode())
-        self.sql.return_value = app.PREVIOUS_SCHEMA
-        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
-            app.deploy("update", self.active, confirm_schema=True)
-        with patch.object(app, "PREVIOUS_MANIFEST", app.digest(manifest)), patch.object(app, "migrate"):
-            with self.assertRaisesRegex(app.Failure, "--confirm-schema-upgrade"):
-                app.deploy("update", self.active)
-            self.snapshot.assert_not_called()
-            self.prepare.assert_not_called()
-            cfg = app.deploy("update", self.active, confirm_schema=True)
-        self.assertEqual(cfg[app.CHECKOUT], app.MANUAL)
-        self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
-        self.assertNotEqual(cfg["DATA_ID"], self.active["DATA_ID"])
+    def test_rc1_and_intermediate_migrator_require_rc2_installer(self):
+        for state in ({app.SCHEMA: app.PREVIOUS_SCHEMA},
+                      {app.SCHEMA: app.CURRENT_SCHEMA, app.MIGRATOR: "a" * 16}):
+            source = {**self.active, **state}
+            with self.assertRaisesRegex(app.Failure, "0.1.47-rc.2"):
+                app.validate(source)
+            for confirmed in (False, True):
+                with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+                    app.deploy("update", source, confirm_schema=confirmed)
+            app.write(self.home / "previous.json", {**source, "BUILD_ID": "f" * 16})
+            with self.assertRaisesRegex(app.Failure, "0.1.47-rc.2"):
+                app.deploy("rollback", self.active)
+        self.snapshot.assert_not_called()
+        self.prepare.assert_not_called()
 
     def test_no_downgrade_or_in_place_recovery_from_0093(self):
         active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
@@ -210,107 +204,134 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(cfg[app.SCHEMA], app.CURRENT_SCHEMA)
         self.assertNotEqual(cfg["DATA_ID"], active["DATA_ID"])
 
-    def test_only_exact_rc1_may_return_as_apps_on_current_schema(self):
+    def prepare_pair(self):
         active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
-        prior = {**self.previous, app.SCHEMA: app.PREVIOUS_SCHEMA, app.CHECKOUT: app.MANUAL}
-        self.sql.return_value = app.CURRENT_SCHEMA
+        prior = {**self.previous, app.SCHEMA: app.CURRENT_SCHEMA, app.CHECKOUT: app.MANUAL}
+        app.write(app.STATE, active)
         app.write(self.home / "previous.json", prior)
         for cfg in (active, prior):
             root = app.release(cfg)
-            app.write(root / "schema", cfg[app.SCHEMA].encode())
+            app.write(root / "schema", app.CURRENT_SCHEMA.encode())
             app.write(root / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
             app.write(root / "checkout.mode", app.MANUAL.encode())
             app.write(root / "checkout.key", os.urandom(32).hex().encode())
         manifest = app.release(prior) / "versions.json"
-        app.write(manifest, b"other release")
-        with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
-            app.check_manual_build(prior)
-        with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
-            app.deploy("update", prior)
-        with self.assertRaisesRegex(app.Failure, "reviewed rc.1"):
-            app.deploy("rollback", active)
+        app.write(manifest, b"synthetic 0100 rc.2")
+        self.enterContext(patch.object(app, "PREVIOUS_MANIFEST", app.digest(manifest)))
         self.sql.side_effect = lambda cfg, q: "ready" if "unf_stock_guards" in q else app.CURRENT_SCHEMA
-        app.write(manifest, b"synthetic 0093 rc.1")
-        with patch.object(app, "PREVIOUS_MANIFEST", app.digest(manifest)), patch.object(app, "migrate") as migrate:
-            app.write(app.release(prior) / "checkout.mode", app.LEGACY.encode())
-            with self.assertRaisesRegex(app.Failure, "checkout format"):
-                app.deploy("rollback", active)
-            self.snapshot.assert_not_called()
-            app.write(app.release(prior) / "checkout.mode", app.MANUAL.encode())
+        self.verify.return_value = active
+        return active, prior
+
+    def test_rc2_and_current_are_adjacent_on_0100_with_distinct_volumes(self):
+        active, prior = self.prepare_pair()
+        with patch.object(app, "migrate") as migrate:
             restored = app.deploy("rollback", active)
             self.assertEqual(restored["BUILD_ID"], prior["BUILD_ID"])
-            self.assertEqual(restored[app.MIGRATOR], active["BUILD_ID"])
+            self.assertNotIn(app.MIGRATOR, restored)
             self.assertEqual(restored[app.SCHEMA], app.CURRENT_SCHEMA)
-            self.assertEqual(app.migration_build(restored)["BUILD_ID"], active["BUILD_ID"])
             self.assertNotEqual(restored["DATA_ID"], active["DATA_ID"])
-            migrate.assert_called_once_with(restored, self.copy, downgrade_build=None)
+            migrate.assert_called_once_with(restored, self.copy, downgrade_build=None, check_rollback=True)
             resumed = app.deploy("rollback", restored)
             self.assertEqual(resumed["BUILD_ID"], active["BUILD_ID"])
             self.assertNotIn(app.MIGRATOR, resumed)
+            self.assertEqual(migrate.call_args.kwargs, {"downgrade_build": None, "check_rollback": True})
             upgraded = app.deploy("update", restored)
             self.assertEqual(upgraded[app.SCHEMA], app.CURRENT_SCHEMA)
             self.assertNotIn(app.MIGRATOR, upgraded)
             self.assertNotEqual(restored["DATA_ID"], upgraded["DATA_ID"])
-            app.write(app.release(active) / "versions.json", b"altered")
-            with self.assertRaisesRegex(app.Failure, "migration build"):
-                app.check_manual_build(restored)
 
-    def test_rc1_safety_errors_are_specific_and_fail_closed(self):
+    def test_repeated_rollback_keeps_the_guard_and_update_remains_available(self):
+        active, prior = self.prepare_pair()
+        app.write(self.home / "previous.json", active)
+        self.sql.side_effect = [app.CURRENT_SCHEMA, "receipt", app.CURRENT_SCHEMA]
+        with self.assertRaisesRegex(app.Failure, "pending adapter receipts"):
+            app.deploy("rollback", prior)
+        self.prepare.assert_not_called()
+        self.snapshot.assert_not_called()
+        app.check_update_source(prior, False)
+
+    def test_failed_activation_restarts_original_without_replacing_prior_pointer(self):
+        active, prior = self.prepare_pair()
+        self.start.side_effect = [app.Failure("activation failed"), None]
+        with patch.object(app, "migrate"), self.assertRaisesRegex(app.Failure, "activation failed"):
+            app.deploy("rollback", active)
+        self.assertEqual(self.start.call_args.args[0], active)
+        self.assertNotEqual(self.start.call_args_list[0].args[0]["DATA_ID"], active["DATA_ID"])
+        self.assertEqual(json.loads(app.STATE.read_bytes()), active)
+        self.assertEqual(json.loads((self.home / "previous.json").read_bytes()), prior)
+
+    def test_backup_manifest_must_match_installer_for_direct_restore(self):
+        active, prior = self.prepare_pair()
+        app.write(self.copy / "versions.json", (app.release(prior) / "versions.json").read_bytes())
+        self.verify.return_value = prior
+        with self.assertRaisesRegex(app.Failure, "matching installer release"):
+            app.deploy("restore", None, copy=self.copy)
+        self.prepare.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_both_pins_checkout_key_and_mode_are_checked_before_stopping(self):
+        active, prior = self.prepare_pair()
+        for cfg in (active, prior):
+            manifest = app.release(cfg) / "versions.json"
+            original = manifest.read_bytes()
+            app.write(manifest, original + b" ")
+            with self.assertRaisesRegex(app.Failure, "Unrecognized manual"):
+                app.deploy("rollback", active)
+            with self.assertRaisesRegex(app.Failure, "Unsupported update source"):
+                app.deploy("update", cfg)
+            app.write(manifest, original)
+        root = app.release(prior)
+        app.write(root / "checkout.key", b"bad")
+        with self.assertRaisesRegex(app.Failure, "Invalid private checkout"):
+            app.deploy("rollback", active)
+        app.write(root / "checkout.mode", app.LEGACY.encode())
+        with self.assertRaisesRegex(app.Failure, "checkout format"):
+            app.deploy("rollback", active)
+        self.prepare.assert_not_called()
+        self.snapshot.assert_not_called()
+
+    def test_rollback_safety_errors_are_specific_and_fail_closed(self):
         for result, message in (("stock", "stock guards"), ("operation", "payments or shipments"),
                                 ("refund", "refunds"), ("receipt", "receipts"),
                                 ("", "Cannot verify"), ("ready\nother", "Cannot verify")):
             with self.subTest(result=result), self.assertRaisesRegex(app.Failure, message):
                 self.sql.return_value = result
-                app.require_rc1_compatible(self.active)
+                app.require_rollback_compatible(self.active)
         self.sql.side_effect = app.Failure("read failed")
         with self.assertRaisesRegex(app.Failure, "read failed"):
-            app.require_rc1_compatible(self.active)
+            app.require_rollback_compatible(self.active)
 
     def test_incompatible_state_before_quiesce_after_quiesce_or_on_copy(self):
-        active = {**self.active, app.SCHEMA: app.CURRENT_SCHEMA}
-        prior = {**self.previous, app.SCHEMA: app.PREVIOUS_SCHEMA, app.CHECKOUT: app.MANUAL}
-        app.write(app.STATE, active)
-        app.write(self.home / "previous.json", prior)
-        for cfg in (active, prior):
-            root = app.release(cfg)
-            app.write(root / "schema", cfg[app.SCHEMA].encode())
-            app.write(root / "compose.yaml", (ROOT / "compose.yaml").read_bytes())
-            app.write(root / "checkout.mode", app.MANUAL.encode())
-            app.write(root / "checkout.key", os.urandom(32).hex().encode())
-        manifest = app.release(prior) / "versions.json"
-        app.write(manifest, b"synthetic 0093 rc.1")
-        self.verify.return_value = active
-        with patch.object(app, "PREVIOUS_MANIFEST", app.digest(manifest)):
-            self.sql.side_effect = [app.CURRENT_SCHEMA, "receipt"]
-            with self.assertRaisesRegex(app.Failure, "receipts"):
-                app.deploy("rollback", active)
-            self.snapshot.assert_not_called()
-            self.sql.side_effect = [app.CURRENT_SCHEMA, "ready", "stock"]
-            with self.assertRaisesRegex(app.Failure, "stock guards"):
-                app.deploy("rollback", active)
-            self.start.assert_called_once_with(active)
-            self.start.reset_mock()
-            self.compose.assert_not_called()
-            self.sql.side_effect = [app.CURRENT_SCHEMA, "ready", "ready", app.CURRENT_SCHEMA, "operation"]
-            self.volumes.side_effect = [3, 0]
-            with self.assertRaisesRegex(app.Failure, "payments or shipments"):
-                app.deploy("rollback", active)
-            self.start.assert_called_once_with(active)
-            self.assertFalse(any("migrate" in call.args for call in self.compose.call_args_list))
-            self.assertEqual(json.loads(app.STATE.read_bytes()), active)
-            self.assertEqual(json.loads((self.home / "previous.json").read_bytes()), prior)
+        active, prior = self.prepare_pair()
+        self.sql.side_effect = [app.CURRENT_SCHEMA, "receipt"]
+        with self.assertRaisesRegex(app.Failure, "receipts"):
+            app.deploy("rollback", active)
+        self.snapshot.assert_not_called()
+        self.sql.side_effect = [app.CURRENT_SCHEMA, "ready", "stock"]
+        with self.assertRaisesRegex(app.Failure, "stock guards"):
+            app.deploy("rollback", active)
+        self.start.assert_called_once_with(active)
+        self.start.reset_mock()
+        self.compose.assert_not_called()
+        self.sql.side_effect = [app.CURRENT_SCHEMA, "ready", "ready", app.CURRENT_SCHEMA, "operation"]
+        self.volumes.side_effect = [3, 0]
+        with self.assertRaisesRegex(app.Failure, "payments or shipments"):
+            app.deploy("rollback", active)
+        self.start.assert_called_once_with(active)
+        self.assertFalse(any("migrate" in call.args for call in self.compose.call_args_list))
+        self.assertEqual(json.loads(app.STATE.read_bytes()), active)
+        self.assertEqual(json.loads((self.home / "previous.json").read_bytes()), prior)
 
     def test_wrong_schema_in_dump_stops_before_alembic_and_restarts_original(self):
-        self.active[app.SCHEMA] = app.PREVIOUS_SCHEMA
+        self.active[app.SCHEMA] = app.CURRENT_SCHEMA
         app.write(app.STATE, self.active)
-        app.write(app.release(self.active) / "schema", app.PREVIOUS_SCHEMA.encode())
+        app.write(app.release(self.active) / "schema", app.CURRENT_SCHEMA.encode())
         app.write(self.copy / "state.json", self.active)
         self.verify.return_value = dict(self.active)
-        self.sql.side_effect = [app.PREVIOUS_SCHEMA, app.WITH_EVIDENCE]
+        self.sql.side_effect = [app.CURRENT_SCHEMA, app.WITH_EVIDENCE]
         self.volumes.side_effect = [3, 0]
-        with patch.object(app, "PREVIOUS_MANIFEST", app.digest(app.LOCK)):
-            with self.assertRaisesRegex(app.Failure, "Unexpected schema in restored copy"):
-                app.deploy("update", self.active, confirm_schema=True)
+        with self.assertRaisesRegex(app.Failure, "Unexpected schema in restored copy"):
+            app.deploy("update", self.active)
         self.start.assert_called_once_with(self.active)
         self.assertFalse(any("migrate" in call.args for call in self.compose.call_args_list))
         self.assertEqual(json.loads(app.STATE.read_bytes()), self.active)

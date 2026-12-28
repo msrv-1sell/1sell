@@ -60,6 +60,8 @@ jobs:
           test ! -e .local
           test ! -e .env
       - name: Build, publish a product and place a guest order in Chromium, then repeat setup
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
         shell: bash
         run: |
           cd "$RUNNER_TEMP/onesell"

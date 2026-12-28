@@ -65,6 +65,8 @@ Open the seller dashboard and sign in with the email and password in `.local/own
 
 Choose **Войти по паролю** (Sign in with password). No email code is needed. Confirm you see `default` and **Владелец** (Owner). If you are in another shop or have a staff role, stop and check your access. Keep passwords and local installation files out of support requests.
 
+In rc.3, open **My profile** in the dashboard and check the email address and verification status. Switching languages keeps you on the same page. Signing out hides the profile. In the catalog, select **Открыть товар** (Open product). For a product with a Markdown description, check the preview and expand **Markdown source**.
+
 ## Check the shop before the first order
 
 1. In **Обзор магазина** (Shop overview), check the shop name and choose **Начать настройку** (Start setup). The guide opens at **Товары** (Products) for an empty local shop. Review **Реквизиты** (Seller details) manually. Leave the terms unpublished. Do not enter real business details or choose **Опубликовать условия продажи** (Publish sales terms).
@@ -91,7 +93,7 @@ A fresh installation reserves stock for storefront orders. Before upgrading an e
 3. Place a new transfer order. The buyer sees the instructions in their order. Verify that packing is unavailable before confirmation. In the order details check the amount and currency. Use **Подтвердить поступление оплаты** (Confirm receipt of payment) to simulate receipt of the full amount. Check that the automatic cancellation deadline disappears. Packing deducts the stock once.
 4. If the seller disables confirmation before packing, they can record receipt later. An expired unpaid reservation prevents both packing and confirmation. Simulate all payments and refunds. There is no banking connection.
 
-A new installation uses schema 0100. To upgrade, start from 0.1.47-rc.1 on 0093. Application rollback keeps the database on 0100. Read the [recovery procedure](operations.md#roll-back). For another clean trial, use a separate installation and retain the original data. Keep Core private. The [order entry points](operations.md#order-entry-points) have different authentication and reservation rules.
+A new installation uses schema 0100. To upgrade to rc.3, start from 0.1.47-rc.2 on 0100. From rc.1, [upgrade to rc.2](operations.md#update) first. Application rollback keeps the database on 0100. Read the [recovery procedure](operations.md#roll-back). For another clean trial, use a separate installation and retain the original data. Keep Core private. The [order entry points](operations.md#order-entry-points) have different authentication and reservation rules.
 
 ## Paid connectors
 

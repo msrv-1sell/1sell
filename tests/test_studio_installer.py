@@ -242,7 +242,7 @@ class StudioInstaller(unittest.TestCase):
             root = installer.directory(installer.studio_root())
             for older in (False, True):
                 cfg = {"BUILD_ID": ("3" if older else "4") * 16, installer.CHECKOUT: installer.MANUAL,
-                       installer.SCHEMA: installer.PREVIOUS_SCHEMA if older else installer.CURRENT_SCHEMA}
+                       installer.SCHEMA: installer.CURRENT_SCHEMA}
                 folder = installer.release(cfg)
                 core = folder / "1sell-core/src/core/services/studio_release_onprem.py"
                 core.parent.mkdir(parents=True)
