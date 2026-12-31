@@ -4,11 +4,11 @@ English · [Русский](README.ru.md)
 
 Run your own online store on Linux. 1sell includes a storefront for buyers, a dashboard for the store owner, and the Core API, PostgreSQL, Redis and background processes they use. The base store works without a GitSell account or a purchase.
 
-**Testing preview.** Use [1sell 0.1.47-rc.2](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.2) on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.47-rc.2.md).
+**Testing preview.** Use [1sell 0.1.47-rc.3](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.3) on an isolated Linux host with synthetic data. Keep external integrations and real payments disabled. Read the [release notes and limitations](docs/preview-0.1.47-rc.3.md).
 
-**This source revision** is the [0.1.47-rc.3 candidate](docs/preview-0.1.47-rc.3.md) for isolated testing. The downloads below are for the published rc.2. If you already have the reviewed candidate files, follow the [included installation guide](docs/install.md). Upgrade to rc.3 from rc.2 on schema 0100.
+**Fresh installations** use schema 0100 and reserve stock for 24 hours with payment on receipt. Bank transfer is disabled.
 
-**Fresh installations** use schema 0100 and reserve stock for 24 hours with payment on receipt. Bank transfer is disabled. Upgrades to rc.2 require 0.1.47-rc.1 on schema 0093. After upgrading you can roll back the applications while keeping schema 0100. Read the [update and recovery procedure](docs/operations.md#update) first.
+**Upgrading from rc.2** keeps schema 0100. If you run rc.1, upgrade to [0.1.47-rc.2](https://github.com/msrv-1sell/1sell/releases/tag/v0.1.47-rc.2) first, then to rc.3. The rc.2 installer handles the move from 0093 to 0100. Create and verify a backup before updating. Read the [update and application rollback instructions](docs/operations.md#update).
 
 ## Install locally
 
@@ -18,20 +18,20 @@ Read the [domain and HTTPS setup](docs/install.md#set-up-your-domain-and-https) 
 
 ### From the installer archive
 
-Download [1sell-installer-0.1.47-rc.2.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.47-rc.2/1sell-installer-0.1.47-rc.2.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.47-rc.2/SHA256SUMS) into an empty directory. Stop if checksum verification fails.
+Download [1sell-installer-0.1.47-rc.3.tar.gz](https://github.com/msrv-1sell/1sell/releases/download/v0.1.47-rc.3/1sell-installer-0.1.47-rc.3.tar.gz) and [SHA256SUMS](https://github.com/msrv-1sell/1sell/releases/download/v0.1.47-rc.3/SHA256SUMS) into an empty directory. Stop if checksum verification fails.
 
 ```sh
 sha256sum --check SHA256SUMS &&
-tar -xzf 1sell-installer-0.1.47-rc.2.tar.gz &&
-cd 1sell-0.1.47-rc.2
+tar -xzf 1sell-installer-0.1.47-rc.3.tar.gz &&
+cd 1sell-0.1.47-rc.3
 ```
 
-The README inside the archive predates publication and links to the previous release. If `versions.json` shows `0.1.47-rc.2`, follow the [installation guide in that archive](docs/install.md).
+The README inside the archive predates publication and links to the previous release. If `versions.json` shows `0.1.47-rc.3`, follow the [installation guide in that archive](docs/install.md).
 
 ### From Git
 
 ```sh
-git clone --branch v0.1.47-rc.2 --single-branch https://github.com/msrv-1sell/1sell.git &&
+git clone --branch v0.1.47-rc.3 --single-branch https://github.com/msrv-1sell/1sell.git &&
 cd 1sell
 ```
 
